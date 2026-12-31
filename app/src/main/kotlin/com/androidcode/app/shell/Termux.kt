@@ -55,11 +55,11 @@ class Termux(private val context: Context) {
     private var healthy: Boolean = false
 
     private val notReadyMessage =
-        "Termux did not answer. In Termux run: mkdir -p ~/.termux && echo 'allow-external-apps = true' >> ~/.termux/termux.properties && termux-reload-settings, then make sure Termux is open at least once."
+        "Termux no respondió. En Termux ejecuta: mkdir -p ~/.termux && echo 'allow-external-apps = true' >> ~/.termux/termux.properties && termux-reload-settings, y asegúrate de que Termux se haya abierto al menos una vez."
 
     suspend fun ready(): String? {
-        if (!installed) return "Termux is not installed. Install it from F-Droid or GitHub."
-        if (!permitted) return "AndroidCode has no RUN_COMMAND permission for Termux. Grant it in Android settings > Apps > AndroidCode > Permissions > Additional permissions."
+        if (!installed) return "Termux no está instalado. Instálalo desde F-Droid o GitHub."
+        if (!permitted) return "AndroidCode no tiene el permiso RUN_COMMAND para Termux. Concédelo en Ajustes de Android > Apps > AndroidCode > Permisos > Permisos adicionales."
         if (healthy) return null
         val probe = runRaw("echo AC_OK", home, 9_000)
         if (probe.exitCode == 0 && probe.stdout.contains("AC_OK")) {
@@ -76,8 +76,8 @@ class Termux(private val context: Context) {
     }
 
     private suspend fun runRaw(command: String, workdir: String? = null, timeoutMs: Long = 120_000): ShellResult {
-        if (!installed) return ShellResult("", "", -1, "Termux is not installed")
-        if (!permitted) return ShellResult("", "", -1, "AndroidCode has no RUN_COMMAND permission for Termux. Grant it in Android settings > Apps > AndroidCode > Permissions > Additional permissions")
+        if (!installed) return ShellResult("", "", -1, "Termux no está instalado")
+        if (!permitted) return ShellResult("", "", -1, "AndroidCode no tiene el permiso RUN_COMMAND para Termux. Concédelo en Ajustes de Android > Apps > AndroidCode > Permisos > Permisos adicionales")
         val id = counter.incrementAndGet()
         val wait = CompletableDeferred<Bundle?>()
         pending[id] = wait
@@ -97,7 +97,7 @@ class Termux(private val context: Context) {
             val bundle = withTimeoutOrNull(timeoutMs) { wait.await() }
                 ?: run {
                     healthy = false
-                    return ShellResult("", "", -1, "Termux did not answer in ${timeoutMs / 1000}s. $notReadyMessage")
+                    return ShellResult("", "", -1, "Termux no respondió en ${timeoutMs / 1000} s. $notReadyMessage")
                 }
             val err = bundle.getInt("err", -1)
             val errmsg = bundle.getString("errmsg")
@@ -107,6 +107,8 @@ class Termux(private val context: Context) {
                 exitCode = bundle.getInt("exitCode", if (err > 0 && err != -1) err else 0),
                 error = errmsg?.takeIf { it.isNotBlank() && err != -1 },
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             ShellResult("", "", -1, e.message ?: e.toString())
         } finally {

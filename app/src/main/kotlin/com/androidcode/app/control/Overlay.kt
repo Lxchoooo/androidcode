@@ -102,7 +102,7 @@ object Overlay {
             marginStart = s.dp(8f).toInt(); marginEnd = s.dp(6f).toInt()
         })
         val stop = TextView(s).apply {
-            text = "Stop"
+            text = "Detener"
             setTextColor(color)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)

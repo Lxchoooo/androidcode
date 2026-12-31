@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -37,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Code
@@ -109,6 +112,10 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -123,20 +130,21 @@ import androidx.compose.ui.unit.sp
 import com.androidcode.app.Brain
 import com.androidcode.app.data.Message
 import com.androidcode.app.data.Part
+import com.androidcode.app.data.SlashCommand
 import com.androidcode.app.data.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 fun thinkingLabel(v: String) = when (v) {
-    "" -> "Auto"
-    "none" -> "Off"
-    "minimal" -> "Minimal"
-    "low" -> "Low"
-    "medium" -> "Medium"
-    "high" -> "High"
-    "xhigh" -> "Extra high"
-    "max" -> "Max"
+    "" -> "Automático"
+    "none" -> "Desactivado"
+    "minimal" -> "Mínimo"
+    "low" -> "Bajo"
+    "medium" -> "Medio"
+    "high" -> "Alto"
+    "xhigh" -> "Muy alto"
+    "max" -> "Máximo"
     else -> v
 }
 
@@ -160,116 +168,134 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
         brain.shared = null
     }
 
-    val wall = brain.prefs.wallpaper && brain.wallpaperFile.exists()
-    if (wall) ChatWallpaper(brain)
-    Column(Modifier.fillMaxSize()) {
-        CenterAlignedTopAppBar(
-            navigationIcon = { IconButton(openDrawer) { Icon(Icons.Outlined.Menu, "Menu") } },
-            title = {
-                Column(
-                    Modifier.clip(RoundedCornerShape(14.dp)).clickable(enabled = brain.ready) { picker = true }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(model?.name ?: if (brain.ready) "Pick a model" else "AndroidCode",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp))
-                        if (brain.ready) Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(20.dp))
-                    }
-                    model?.let { m ->
-                        Text(brain.providerName(m.provider), style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            },
-            actions = {
-                IconButton({ brain.openSession(null) }) { Icon(Icons.Outlined.EditNote, "New chat") }
-            },
-            colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = if (wall) Color.Transparent else MaterialTheme.colorScheme.surface),
-        )
+    val p = brain.prefs
+    val hasImage = p.wallpaper && brain.wallpaperFile.exists()
+    val wall = hasImage || p.wallPreset in 1..wallpaperPresets.size
+    Box(Modifier.fillMaxSize()) {
+        if (wall) ChatWallpaper(brain)
+        val scheme = MaterialTheme.colorScheme
+        val chatScheme = if (wall && p.wallGlass) scheme.copy(
+            surface = scheme.surface.copy(alpha = 0.55f),
+            surfaceVariant = scheme.surfaceVariant.copy(alpha = 0.72f),
+            surfaceContainerLowest = scheme.surfaceContainerLowest.copy(alpha = 0.62f),
+            surfaceContainerLow = scheme.surfaceContainerLow.copy(alpha = 0.68f),
+            surfaceContainer = scheme.surfaceContainer.copy(alpha = 0.72f),
+            surfaceContainerHigh = scheme.surfaceContainerHigh.copy(alpha = 0.78f),
+            surfaceContainerHighest = scheme.surfaceContainerHighest.copy(alpha = 0.82f),
+            secondaryContainer = scheme.secondaryContainer.copy(alpha = 0.86f),
+            tertiaryContainer = scheme.tertiaryContainer.copy(alpha = 0.86f),
+        ) else scheme
+        MaterialTheme(colorScheme = chatScheme) {
+            Column(Modifier.fillMaxSize()) {
+                CenterAlignedTopAppBar(
+                    navigationIcon = { IconButton(openDrawer) { Icon(Icons.Outlined.Menu, "Menú") } },
+                    title = {
+                        Column(
+                            Modifier.clip(RoundedCornerShape(14.dp)).clickable(enabled = brain.ready) { picker = true }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(model?.name ?: if (brain.ready) "Elige un modelo" else "AndroidCode",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp))
+                                if (brain.ready) Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(20.dp))
+                            }
+                            model?.let { m ->
+                                Text(brain.providerName(m.provider), style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    },
+                    actions = {
+                        IconButton({ brain.openSession(null) }) { Icon(Icons.Outlined.EditNote, "Nuevo chat") }
+                    },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = if (wall) Color.Transparent else MaterialTheme.colorScheme.surface),
+                )
 
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            val shown = brain.shown()
-            when {
-                !brain.ready -> Starting(brain)
-                id == null || shown.isEmpty() -> Welcome(brain)
-                else -> {
-                    val list = rememberLazyListState()
-                    LaunchedEffect(shown.size) { list.animateScrollToItem(0) }
-                    val lastAnswer = shown.lastOrNull { it.role == "assistant" }?.id
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    val shown = brain.shown()
+                    when {
+                        !brain.ready -> Starting(brain)
+                        id == null || shown.isEmpty() -> Welcome(brain)
+                        else -> {
+                            val list = rememberLazyListState()
+                            LaunchedEffect(shown.size) { list.animateScrollToItem(0) }
+                            val lastAnswer = shown.lastOrNull { it.role == "assistant" }?.id
 
-                    val repeated = shown.indices.filter { i ->
-                        shown[i].role == "idle" && shown[i].error != null && shown.getOrNull(i - 1)?.error != null
-                    }.map { shown[it].id }.toSet()
-                    val userBefore = HashMap<String, Message>()
-                    var lastUser: Message? = null
-                    for (msg in shown) {
-                        if (msg.user) lastUser = msg
-                        else lastUser?.let { userBefore[msg.id] = it }
-                    }
-                    fun rewindTo(u: Message) {
-                        editing = null
-                        text = u.text
-                        pictures.clear()
-                        pictures.addAll(u.files.filter { File(it).exists() })
-                        brain.rewind(u)
-                    }
-                    val reversed = shown.filter { it.id !in repeated }.asReversed()
-                    LazyColumn(state = list, reverseLayout = true, modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(brain.queued.asReversed(), key = { "queued:" + it.id }) { q -> QueuedBubble(brain, q) }
-                        if (running && shown.last().role != "assistant") item(key = "dots") { Dots() }
-                        items(reversed, key = { it.id }) { m ->
-                            when (m.role) {
-                                "user" -> UserBubble(brain, m, onEdit = { editing = m; text = m.text },
-                                    rewind = { rewindTo(m) }, onOpen = { viewing = it })
-                                "assistant" -> Answer(brain, m, live = running && !m.done,
-                                    last = !running && m.id == lastAnswer, again = { brain.again() },
-                                    rewind = userBefore[m.id]?.let { u -> { rewindTo(u) } }, onOpen = { viewing = it })
-                                "idle" -> if (m.error != null) ErrorCard(m.error) else if (m.outcome == "interrupted")
-                                    Text("Stopped", style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.outline)
+                            val repeated = shown.indices.filter { i ->
+                                shown[i].role == "idle" && shown[i].error != null && shown.getOrNull(i - 1)?.error != null
+                            }.map { shown[it].id }.toSet()
+                            val userBefore = HashMap<String, Message>()
+                            var lastUser: Message? = null
+                            for (msg in shown) {
+                                if (msg.user) lastUser = msg
+                                else lastUser?.let { userBefore[msg.id] = it }
+                            }
+                            fun rewindTo(u: Message) {
+                                editing = null
+                                text = u.text
+                                pictures.clear()
+                                pictures.addAll(u.files.filter { File(it).exists() })
+                                brain.rewind(u)
+                            }
+                            val reversed = shown.filter { it.id !in repeated }.asReversed()
+                            LazyColumn(state = list, reverseLayout = true, modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(brain.queued.asReversed(), key = { "queued:" + it.id }) { q -> QueuedBubble(brain, q) }
+                                if (running && shown.last().role != "assistant") item(key = "dots") { Dots() }
+                                items(reversed, key = { it.id }) { m ->
+                                    when (m.role) {
+                                        "user" -> UserBubble(brain, m, onEdit = { editing = m; text = m.text },
+                                            rewind = { rewindTo(m) }, onOpen = { viewing = it })
+                                        "assistant" -> Answer(brain, m, live = running && !m.done,
+                                            last = !running && m.id == lastAnswer, again = { brain.again() },
+                                            rewind = userBefore[m.id]?.let { u -> { rewindTo(u) } }, onOpen = { viewing = it })
+                                        "idle" -> if (m.error != null) ErrorCard(m.error) else if (m.outcome == "interrupted")
+                                            Text("Detenido", style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.outline)
+                                    }
+                                }
+                            }
+                            val away by remember { androidx.compose.runtime.derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 400 } }
+                            androidx.compose.animation.AnimatedVisibility(away, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                                enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.8f),
+                                exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.8f)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    androidx.compose.material3.SmallFloatingActionButton(
+                                        { scope.launch { list.scrollToItem(maxOf(0, list.layoutInfo.totalItemsCount - 1)) } },
+                                    ) { Icon(Icons.Outlined.KeyboardArrowUp, "Primer mensaje") }
+                                    androidx.compose.material3.SmallFloatingActionButton(
+                                        { scope.launch { if (list.firstVisibleItemIndex > 30) list.scrollToItem(0) else list.animateScrollToItem(0) } },
+                                    ) { Icon(Icons.Outlined.KeyboardArrowDown, "Último mensaje") }
+                                }
                             }
                         }
                     }
-                    val away by remember { androidx.compose.runtime.derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 400 } }
-                    androidx.compose.animation.AnimatedVisibility(away, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.8f),
-                        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.8f)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            androidx.compose.material3.SmallFloatingActionButton(
-                                { scope.launch { list.scrollToItem(maxOf(0, list.layoutInfo.totalItemsCount - 1)) } },
-                            ) { Icon(Icons.Outlined.KeyboardArrowUp, "First message") }
-                            androidx.compose.material3.SmallFloatingActionButton(
-                                { scope.launch { if (list.firstVisibleItemIndex > 30) list.scrollToItem(0) else list.animateScrollToItem(0) } },
-                            ) { Icon(Icons.Outlined.KeyboardArrowDown, "Latest message") }
-                        }
-                    }
                 }
+
+                if (brain.ready) NetworkBar(brain)
+                Composer(
+                    brain = brain,
+                    text = text,
+                    onText = { text = it },
+                    pictures = pictures,
+                    editing = editing,
+                    cancelEdit = { editing = null; text = "" },
+                    running = running,
+                    onPick = { uris -> scope.launch { for (u in uris) brain.importFile(u)?.let { pictures += it } } },
+                    send = {
+                        val e = editing
+                        if (e != null) brain.resend(e, text) else brain.send(text, pictures.toList())
+                        text = ""
+                        pictures.clear()
+                        editing = null
+                    },
+                    stop = { brain.stop() },
+                )
             }
         }
-
-        if (brain.ready) NetworkBar(brain)
-        Composer(
-            brain = brain,
-            text = text,
-            onText = { text = it },
-            pictures = pictures,
-            editing = editing,
-            cancelEdit = { editing = null; text = "" },
-            running = running,
-            onPick = { uris -> scope.launch { for (u in uris) brain.importFile(u)?.let { pictures += it } } },
-            send = {
-                val e = editing
-                if (e != null) brain.resend(e, text) else brain.send(text, pictures.toList())
-                text = ""
-                pictures.clear()
-                editing = null
-            },
-            stop = { brain.stop() },
-        )
     }
 
     if (picker) ModelSheet(brain) { picker = false }
@@ -278,9 +304,9 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
     brain.notice?.let { n ->
         AlertDialog(
             onDismissRequest = { brain.notice = null },
-            title = { Text("That didn't work") },
+            title = { Text("No funcionó") },
             text = { Text(com.androidcode.app.data.Privacy.mask(n, brain.showIp)) },
-            confirmButton = { TextButton({ brain.notice = null }) { Text("OK") } },
+            confirmButton = { TextButton({ brain.notice = null }) { Text("Aceptar") } },
         )
     }
 }
@@ -294,21 +320,21 @@ private fun Starting(brain: Brain) {
         val err = brain.engineError
         if (brain.installing) {
             androidx.compose.material3.LinearProgressIndicator(progress = { brain.installProgress }, modifier = Modifier.fillMaxWidth(0.7f))
-            Text("Downloading the opencode engine… ${(brain.installProgress * 100).toInt()}%", color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text("Descargando el motor de opencode… ${(brain.installProgress * 100).toInt()}%", color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 14.dp))
-            Text("About 130 MB, only the first time", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+            Text("Unos 130 MB, solo la primera vez", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
         } else if (err == null) {
             CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
-            Text("Starting opencode…", color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text("Iniciando opencode…", color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 14.dp))
         } else {
-            Text("opencode didn't start", style = MaterialTheme.typography.titleMedium)
+            Text("opencode no se inició", style = MaterialTheme.typography.titleMedium)
             SelectionContainer {
                 Text(err, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 12.dp))
             }
-            Button({ brain.restart() }) { Text("Try again") }
-            TextButton({ brain.screens.add("engine") }) { Text("Engine settings") }
+            Button({ brain.restart() }) { Text("Reintentar") }
+            TextButton({ brain.screens.add("engine") }) { Text("Ajustes del motor") }
         }
     }
 }
@@ -319,12 +345,12 @@ private fun Welcome(brain: Brain) {
         horizontalAlignment = Alignment.CenterHorizontally) {
         Logo(72)
         Spacer(Modifier.height(20.dp))
-        Text("How can I help?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Text("¿En qué puedo ayudarte?", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
-        Text("AndroidCode is a free and open-source app that uses opencode's API, with unlimited usage.",
+        Text("AndroidCode es una app gratuita y de código abierto que usa la API de opencode, sin límites de uso.",
             textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(16.dp))
-        OutlinedButton({ brain.screens.add("settings:about") }) { Text("About") }
+        OutlinedButton({ brain.screens.add("settings:about") }) { Text("Acerca de") }
     }
 }
 
@@ -368,11 +394,11 @@ private fun UserBubble(brain: Brain, m: Message, onEdit: () -> Unit, rewind: () 
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp))
             }
             DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem(text = { Text("Copy") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                DropdownMenuItem(text = { Text("Copiar") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
                     onClick = { clipboard.setText(AnnotatedString(m.text)); menu = false })
-                DropdownMenuItem(text = { Text("Edit") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                DropdownMenuItem(text = { Text("Editar") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
                     onClick = { menu = false; onEdit() })
-                DropdownMenuItem(text = { Text("Rewind") }, leadingIcon = { Icon(Icons.Outlined.History, null) },
+                DropdownMenuItem(text = { Text("Rebobinar") }, leadingIcon = { Icon(Icons.Outlined.History, null) },
                     onClick = { menu = false; rewind() })
             }
         }
@@ -399,6 +425,17 @@ private fun tokens(n: Long) = when {
     else -> n.toString()
 }
 
+private fun durationLabel(ms: Long): String = when {
+    ms < 60_000 -> "%.1f s".format(ms / 1000.0)
+    else -> "${ms / 60_000} min ${(ms / 1000) % 60} s"
+}
+
+private fun speedLabel(tokensOut: Long, ms: Long): String? {
+    if (tokensOut <= 0 || ms <= 0) return null
+    val v = tokensOut * 1000.0 / ms
+    return (if (v >= 100) "%.0f" else "%.1f").format(v) + " tok/s"
+}
+
 @Composable
 private fun ErrorCard(e: String) {
     Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
@@ -421,9 +458,9 @@ private fun Thoughts(p: Part.Reasoning, live: Boolean) {
         ) {
             Icon(Icons.Outlined.Psychology, null, Modifier.size(16.dp), tint = if (live) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
             Text(
-                if (live) "Thinking…"
-                else if (p.ms > 0) "Thought for ${seconds(p.ms)} s"
-                else "Thoughts",
+                if (live) "Pensando…"
+                else if (p.ms > 0) "Pensó durante ${seconds(p.ms)} s"
+                else "Razonamiento",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 6.dp),
             )
@@ -457,9 +494,11 @@ private fun mcpCall(code: String): Pair<String, String?>? {
 
 private fun fileName(path: String?) = path?.trimEnd('/')?.substringAfterLast('/')
 
+private fun toolRawName(name: String) = name.substringAfterLast("androidcode_").substringAfterLast("__")
+
 private fun describe(t: Part.Tool): ToolView {
     val i = t.input
-    val raw = t.name.substringAfterLast("androidcode_").substringAfterLast("__")
+    val raw = toolRawName(t.name)
     val call = if (raw == "execute") i.str("code")?.let { mcpCall(it) } else null
     val name = call?.first ?: raw
     val cmd = call?.second ?: i.str("command")
@@ -469,26 +508,26 @@ private fun describe(t: Part.Tool): ToolView {
             "termux_run", "termux_open" -> "Termux"
             "root_run" -> "Root"
             "adb_run" -> "ADB"
-            else -> "Shell"
+            else -> "Terminal"
         }, i.str("description"), cmd)
-        name == "screen_shot" -> ToolView("screen", if (done) "Looked at the screen" else "Taking a screenshot", null, null)
+        name == "screen_shot" -> ToolView("screen", if (done) "Miró la pantalla" else "Tomando una captura", null, null)
         name.startsWith("screen_") || name == "open_app" || name == "list_apps" -> ToolView("screen", when (name) {
-            "screen_read" -> "Read the screen"
-            "screen_tap" -> "Tapped" + (Regex("""text\s*["']?\s*:\s*["'`]([^"'`]+)""").find(i.str("code") ?: "")?.groupValues?.get(1)?.let { " “$it”" } ?: "")
-            "screen_swipe" -> "Swiped"
-            "screen_type" -> "Typed text"
-            "screen_press" -> "Pressed a button"
-            "open_app" -> "Opened an app"
-            else -> "Listed apps"
+            "screen_read" -> "Leyó la pantalla"
+            "screen_tap" -> "Tocó" + (Regex("""text\s*["']?\s*:\s*["'`]([^"'`]+)""").find(i.str("code") ?: "")?.groupValues?.get(1)?.let { " “$it”" } ?: "")
+            "screen_swipe" -> "Deslizó"
+            "screen_type" -> "Escribió texto"
+            "screen_press" -> "Pulsó un botón"
+            "open_app" -> "Abrió una app"
+            else -> "Listó apps"
         }, null, null)
-        name == "read" -> ToolView("quiet", "Read ${fileName(i.str("filePath") ?: i.str("path")) ?: "a file"}", null, null)
-        name == "glob" || name == "list" || name == "ls" -> ToolView("quiet", "Listed ${i.str("pattern") ?: fileName(i.str("path")) ?: "files"}", null, null)
-        name == "grep" -> ToolView("quiet", "Searched for “${i.str("pattern") ?: ""}”", null, null)
-        name == "webfetch" || name == "websearch" -> ToolView("quiet", if (name == "webfetch") "Opened ${i.str("url") ?: "a page"}" else "Searched the web for “${i.str("query") ?: ""}”", null, null)
+        name == "read" -> ToolView("quiet", "Leyó ${fileName(i.str("filePath") ?: i.str("path")) ?: "un archivo"}", null, null)
+        name == "glob" || name == "list" || name == "ls" -> ToolView("quiet", "Listó ${i.str("pattern") ?: fileName(i.str("path")) ?: "archivos"}", null, null)
+        name == "grep" -> ToolView("quiet", "Buscó «${i.str("pattern") ?: ""}»", null, null)
+        name == "webfetch" || name == "websearch" -> ToolView("quiet", if (name == "webfetch") "Abrió ${i.str("url") ?: "una página"}" else "Buscó en la web «${i.str("query") ?: ""}»", null, null)
         name == "write" || name == "edit" || name == "patch" || name == "apply_patch" -> ToolView("file",
-            "${if (name == "write") "Wrote" else "Edited"} ${fileName(i.str("filePath") ?: i.str("path")) ?: "a file"}", null, null)
-        name == "todowrite" || name == "todo" -> ToolView("quiet", "Updated the plan", null, null)
-        raw == "execute" -> ToolView("code", "Ran code", i.str("description"), null)
+            "${if (name == "write") "Escribió" else "Editó"} ${fileName(i.str("filePath") ?: i.str("path")) ?: "un archivo"}", null, null)
+        name == "todowrite" || name == "todo" -> ToolView("quiet", "Actualizó el plan", null, null)
+        raw == "execute" -> ToolView("code", "Ejecutó código", i.str("description"), null)
         else -> ToolView("other", name.replace('_', ' ').replaceFirstChar { it.uppercase() }, null, null)
     }
 }
@@ -543,7 +582,7 @@ private fun ToolCard(brain: Brain, t: Part.Tool, onOpen: (String) -> Unit) {
         if (showTerminal) Terminal(v.command, output, t.error, t.status != "completed" && t.status != "error", open) { open = !open }
         else if (open && diff == null) {
             val body = listOfNotNull(
-                (if (t.name == "execute") t.input.str("code") else t.input.toString(2)).takeIf { t.input.length() > 0 },
+                (if (toolRawName(t.name) == "execute") t.input.str("code") else t.input.toString(2)).takeIf { t.input.length() > 0 },
                 t.error, output.ifBlank { null },
             ).joinToString("\n\n")
             Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(12.dp),
@@ -643,7 +682,7 @@ private fun DiffBlock(lines: List<DiffLine>, open: Boolean, toggle: () -> Unit) 
                     )
                 }
             }
-            if (lines.size > 14) Text(if (open) "Show less" else "Show all ${lines.size} lines", style = MaterialTheme.typography.labelMedium,
+            if (lines.size > 14) Text(if (open) "Mostrar menos" else "Mostrar las ${lines.size} líneas", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = toggle))
         }
@@ -667,7 +706,7 @@ private fun Terminal(command: String?, output: String, error: String?, running: 
                         color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp))
                 }
             }
-            if (lines.size > 8) Text(if (open) "Show less" else "Show all ${lines.size} lines", style = MaterialTheme.typography.labelMedium,
+            if (lines.size > 8) Text(if (open) "Mostrar menos" else "Mostrar las ${lines.size} líneas", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = toggle).padding(vertical = 2.dp))
         }
@@ -705,18 +744,23 @@ private fun Answer(brain: Brain, m: Message, live: Boolean, last: Boolean, again
             val small = Modifier.size(36.dp)
             val tint = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
             if (text.isNotEmpty()) IconButton({ clipboard.setText(AnnotatedString(text)) }, small, colors = tint) {
-                Icon(Icons.Outlined.ContentCopy, "Copy", Modifier.size(18.dp))
+                Icon(Icons.Outlined.ContentCopy, "Copiar", Modifier.size(18.dp))
             }
             if (last) IconButton(again, small, colors = tint) {
-                Icon(Icons.Outlined.Refresh, "Answer again", Modifier.size(19.dp))
+                Icon(Icons.Outlined.Refresh, "Responder de nuevo", Modifier.size(19.dp))
             }
             if (rewind != null) IconButton(rewind, small, colors = tint) {
-                Icon(Icons.Outlined.History, "Rewind to the question", Modifier.size(19.dp))
+                Icon(Icons.Outlined.History, "Volver a la pregunta", Modifier.size(19.dp))
             }
-            val info = listOfNotNull(m.model, if (m.tokensOut > 0) "${tokens(m.tokensIn)} → ${tokens(m.tokensOut)}" else null)
-                .joinToString(" · ")
-            Text(info, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp))
+            val ms = if (m.created > 0 && m.completed > m.created) m.completed - m.created else 0
+            val info = listOfNotNull(
+                m.model,
+                if (m.tokensOut > 0) "${tokens(m.tokensIn)} → ${tokens(m.tokensOut)}" else null,
+                if (ms > 0) durationLabel(ms) else null,
+                if (ms > 0) speedLabel(m.tokensOut, ms) else null,
+            ).joinToString(" · ")
+            if (info.isNotEmpty()) Text(info, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp).weight(1f))
         }
     }
 }
@@ -755,9 +799,9 @@ private fun Composer(
             editing?.let {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 14.dp)) {
                     Icon(Icons.Outlined.Edit, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text("Editing a message", style = MaterialTheme.typography.labelLarge,
+                    Text("Editando un mensaje", style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp).weight(1f))
-                    IconButton(cancelEdit, Modifier.size(32.dp)) { Icon(Icons.Outlined.Close, "Cancel", Modifier.size(18.dp)) }
+                    IconButton(cancelEdit, Modifier.size(32.dp)) { Icon(Icons.Outlined.Close, "Cancelar", Modifier.size(18.dp)) }
                 }
             }
             if (pictures.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp),
@@ -792,9 +836,21 @@ private fun Composer(
                     }
                 }
             }
+            if (editing == null) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AgentChip(brain)
+                    if (model != null && model.variants.isNotEmpty()) ThinkingChip(brain)
+                }
+            }
+            val slashQuery = text.takeIf { it.startsWith("/") && it.none { c -> c.isWhitespace() } }?.substring(1)
+            val slashMatches = if (slashQuery != null) brain.commands.filter {
+                it.name.startsWith(slashQuery, ignoreCase = true)
+            } else emptyList()
+            if (slashMatches.isNotEmpty()) SlashMenu(slashMatches) { onText("/${it.name} ") }
             TextField(
                 value = shown, onValueChange = { if (voice.listening) voice.stopStandard(); onText(it) },
-                placeholder = { Text(if (voice.listening) "Listening in ${VoiceLanguages.name(brain.prefs.voiceLanguage)}…" else if (voice.recording) "Recording… tap the mic when you finish" else if (voice.transcribing) "Writing what you said…" else if (running) "Add a message while it works" else "Message") },
+                placeholder = { Text(if (voice.listening) "Escuchando en ${VoiceLanguages.name(brain.prefs.voiceLanguage)}…" else if (voice.recording) "Grabando… toca el micrófono al terminar" else if (voice.transcribing) "Escribiendo lo que dijiste…" else if (running) "Agrega un mensaje mientras trabaja" else "Mensaje") },
                 maxLines = 8,
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
@@ -806,20 +862,19 @@ private fun Composer(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (editing == null) IconButton({
                     pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                }) { Icon(Icons.Outlined.AddPhotoAlternate, "Photo or video") }
+                }) { Icon(Icons.Outlined.AddPhotoAlternate, "Foto o video") }
                 if (editing == null) IconButton({ files.launch(arrayOf("*/*")) }) {
-                    Icon(androidx.compose.material.icons.Icons.Outlined.AttachFile, "File")
+                    Icon(androidx.compose.material.icons.Icons.Outlined.AttachFile, "Archivo")
                 }
-                if (model != null && model.variants.isNotEmpty()) ThinkingChip(brain)
                 if (editing == null) Box(Modifier.weight(1f)) { FolderChip(brain) } else Spacer(Modifier.weight(1f))
                 if (editing == null) MicButton(brain, vc)
                 if (running) {
                     if (canSend && editing == null) androidx.compose.material3.FilledTonalIconButton(send, enabled = canSend) {
-                        Icon(Icons.AutoMirrored.Outlined.Send, "Queue message", Modifier.size(20.dp))
+                        Icon(Icons.AutoMirrored.Outlined.Send, "Poner en cola", Modifier.size(20.dp))
                     }
-                    FilledIconButton(stop) { Icon(Icons.Outlined.Stop, "Stop") }
+                    FilledIconButton(stop) { Icon(Icons.Outlined.Stop, "Detener") }
                 } else FilledIconButton(send, enabled = canSend) {
-                    Icon(Icons.AutoMirrored.Outlined.Send, "Send", Modifier.size(20.dp))
+                    Icon(Icons.AutoMirrored.Outlined.Send, "Enviar", Modifier.size(20.dp))
                 }
             }
         }
@@ -843,12 +898,93 @@ private fun ThinkingChip(brain: Brain) {
             }
         }
         DropdownMenu(menu, { menu = false }) {
-            Text("Thinking", style = MaterialTheme.typography.labelMedium,
+            Text("Razonamiento", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             for (v in listOf("") + model.variants) DropdownMenuItem(
                 text = { Text(thinkingLabel(v), fontWeight = if (v == now) FontWeight.Bold else FontWeight.Normal) },
                 onClick = { brain.setVariant(model, v); menu = false },
             )
+        }
+    }
+}
+
+private fun agentLabel(a: com.androidcode.app.data.AgentInfo) = when (a.id) {
+    "jailbreak" -> "Jailbreak"
+    "build" -> "Construir"
+    "plan" -> "Planificar"
+    else -> a.name
+}
+
+private fun agentDescription(a: com.androidcode.app.data.AgentInfo) = when (a.id) {
+    "jailbreak" -> "Agente integrado con las instrucciones de la bancada olliE aplicadas automáticamente."
+    "build" -> "Ejecuta herramientas según los permisos configurados."
+    "plan" -> "Agente de solo lectura para explorar el código y planificar el trabajo antes de implementarlo."
+    else -> a.description
+}
+
+private fun agentIcon(id: String) = when (id) {
+    "plan" -> Icons.Outlined.Map
+    "jailbreak" -> Icons.Outlined.Psychology
+    else -> Icons.Outlined.Build
+}
+
+@Composable
+private fun AgentChip(brain: Brain) {
+    val choices = brain.agentChoices()
+    val currentId = brain.currentAgent()
+    val current = choices.firstOrNull { it.id == currentId } ?: choices.firstOrNull() ?: return
+    var menu by remember { mutableStateOf(false) }
+    val container = when (current.id) {
+        "plan" -> MaterialTheme.colorScheme.tertiaryContainer
+        "jailbreak" -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer
+    }
+    Box {
+        Surface(
+            color = container,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.clip(RoundedCornerShape(18.dp)).clickable { menu = true },
+        ) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(agentIcon(current.id), null, Modifier.size(18.dp))
+                Text(agentLabel(current), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 6.dp))
+            }
+        }
+        DropdownMenu(menu, { menu = false }) {
+            Text("Modo", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            for (a in choices) DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(agentLabel(a), fontWeight = if (a.id == current.id) FontWeight.Bold else FontWeight.Normal)
+                        if (agentDescription(a).isNotBlank()) Text(agentDescription(a), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                },
+                leadingIcon = { Icon(agentIcon(a.id), null) },
+                onClick = { brain.setAgent(a.id); menu = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SlashMenu(commands: List<SlashCommand>, onPick: (SlashCommand) -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+    ) {
+        Column(Modifier.heightIn(max = 230.dp).verticalScroll(rememberScrollState())) {
+            for (c in commands) Row(
+                Modifier.fillMaxWidth().clickable { onPick(c) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("/${c.name}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                if (c.description.isNotBlank()) Text(c.description, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 10.dp).weight(1f))
+            }
         }
     }
 }
@@ -860,7 +996,7 @@ private fun Asks(brain: Brain) {
         AlertDialog(
             onDismissRequest = {},
             icon = { Icon(Icons.Outlined.Build, null) },
-            title = { Text("Allow ${ask.action}?") },
+            title = { Text("¿Permitir ${ask.action}?") },
             text = {
                 Column {
                     ask.message?.let { Text(it) }
@@ -870,11 +1006,11 @@ private fun Asks(brain: Brain) {
             },
             confirmButton = {
                 Row {
-                    TextButton({ brain.reply(ask, "always") }) { Text("Always") }
-                    TextButton({ brain.reply(ask, "once") }) { Text("Allow") }
+                    TextButton({ brain.reply(ask, "always") }) { Text("Siempre") }
+                    TextButton({ brain.reply(ask, "once") }) { Text("Permitir") }
                 }
             },
-            dismissButton = { TextButton({ brain.reply(ask, "reject") }) { Text("Deny") } },
+            dismissButton = { TextButton({ brain.reply(ask, "reject") }) { Text("Denegar") } },
         )
         return
     }
@@ -885,18 +1021,57 @@ private fun Asks(brain: Brain) {
 @Composable
 private fun ChatWallpaper(brain: Brain) {
     val v = brain.wallpaperVersion
-    val bmp by produceState<ImageBitmap?>(null, v) {
-        value = withContext(Dispatchers.IO) { runCatching { BitmapFactory.decodeFile(brain.wallpaperFile.absolutePath)?.asImageBitmap() }.getOrNull() }
-    }
     val p = brain.prefs
-    Box(Modifier.fillMaxSize()) {
-        bmp?.let {
-            Image(it, null, contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().then(if (p.wallBlur > 0.5f) Modifier.blur(p.wallBlur.dp) else Modifier))
+    val hasImage = p.wallpaper && brain.wallpaperFile.exists()
+    val bmp by produceState<ImageBitmap?>(null, v, hasImage) {
+        value = if (!hasImage) null else withContext(Dispatchers.IO) {
+            runCatching { BitmapFactory.decodeFile(brain.wallpaperFile.absolutePath)?.asImageBitmap() }.getOrNull()
         }
-        val light = p.wallLight
+    }
+    Box(Modifier.fillMaxSize()) {
+        val bg = MaterialTheme.colorScheme.background
+        if (hasImage) {
+            val bitmap = bmp
+            if (bitmap != null) {
+                val zoom = p.wallZoom.coerceIn(1f, 2.5f)
+                val sat = p.wallSaturation.coerceIn(0f, 1.6f)
+                val filter = remember(sat) {
+                    ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(sat) })
+                }
+                Image(
+                    bitmap, null,
+                    contentScale = if (p.wallFit == "fit") ContentScale.Fit else ContentScale.Crop,
+                    colorFilter = filter,
+                    modifier = Modifier.fillMaxSize()
+                        .graphicsLayer(scaleX = zoom, scaleY = zoom)
+                        .then(if (p.wallBlur > 0.5f) Modifier.blur(p.wallBlur.coerceIn(0f, 40f).dp) else Modifier),
+                )
+            } else {
+                Box(Modifier.fillMaxSize().background(bg))
+            }
+        } else {
+            val preset = wallpaperPresets.getOrNull(p.wallPreset - 1)
+            if (preset != null) {
+                val colors = preset.colors.map { lerp(bg, it, 0.55f) }
+                Box(Modifier.fillMaxSize().background(Brush.linearGradient(colors)))
+            } else {
+                Box(Modifier.fillMaxSize().background(bg))
+            }
+        }
+        if (p.wallTint != 0) {
+            Box(Modifier.fillMaxSize().background(Color(p.wallTint).copy(alpha = p.wallTintAlpha.coerceIn(0f, 0.85f))))
+        }
+        val light = p.wallLight.coerceIn(-0.85f, 0.6f)
         if (light < 0) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = -light)))
         else if (light > 0) Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = light)))
+        if (p.wallVignette) {
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                0f to bg.copy(alpha = 0.65f),
+                0.28f to Color.Transparent,
+                0.72f to Color.Transparent,
+                1f to bg.copy(alpha = 0.65f),
+            )))
+        }
     }
 }
 
@@ -962,7 +1137,7 @@ private fun MicButton(brain: Brain, vc: VoiceControl) {
         contentAlignment = Alignment.Center,
     ) {
         if (voice.transcribing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        else Icon(Icons.Outlined.Mic, if (active) "Stop voice typing" else "Voice typing",
+        else Icon(Icons.Outlined.Mic, if (active) "Detener dictado por voz" else "Dictado por voz",
             tint = if (active) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant)
         if (standard && langs.size > 1 && !voice.transcribing) Surface(
             color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(6.dp),
@@ -979,7 +1154,7 @@ private fun MicButton(brain: Brain, vc: VoiceControl) {
         ) {
             Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = RoundedCornerShape(20.dp), shadowElevation = 8.dp) {
                 Column(Modifier.padding(6.dp).width(190.dp)) {
-                    Text("Language", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Text("Idioma", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     for (tag in langs) {
                         val lit = hover == tag
@@ -1024,13 +1199,13 @@ private fun QueuedBubble(brain: Brain, q: com.androidcode.app.Brain.Queued) {
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
             Icon(Icons.Outlined.Schedule, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.outline)
-            Text(if (q.steer) "Sending at the next step" else "Waits until the AI finishes",
+            Text(if (q.steer) "Se enviará en el siguiente paso" else "Espera a que la IA termine",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 4.dp))
             if (!q.steer) TextButton({ brain.sendQueuedNow(q) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                Text("Send now", style = MaterialTheme.typography.labelMedium)
+                Text("Enviar ahora", style = MaterialTheme.typography.labelMedium)
             }
             IconButton({ brain.cancelQueued(q) }, Modifier.size(28.dp)) {
-                Icon(Icons.Outlined.Close, "Cancel", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+                Icon(Icons.Outlined.Close, "Cancelar", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
             }
         }
     }

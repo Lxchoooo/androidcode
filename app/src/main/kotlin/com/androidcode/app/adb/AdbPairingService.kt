@@ -99,7 +99,7 @@ class AdbPairingService : AccessibilityService() {
 
     private val timeout = object : Runnable {
         override fun run() {
-            finish("ADB pairing timed out")
+            finish("El emparejamiento ADB agotó el tiempo de espera")
         }
     }
 
@@ -147,7 +147,7 @@ class AdbPairingService : AccessibilityService() {
             if (++driveAttempts < 20) {
                 handler.postDelayed(this, 700)
             } else {
-                finish("Could not open the pairing dialog. Open Wireless debugging and try again")
+                finish("No se pudo abrir el diálogo de emparejamiento. Abre Depuración inalámbrica e inténtalo de nuevo")
             }
         }
     }
@@ -197,7 +197,7 @@ class AdbPairingService : AccessibilityService() {
     }
 
     private fun parsePairingDialog(texts: List<String>): PairingDialog? {
-        if (texts.none { it.contains("pairing code", true) || it.contains("pair with device", true) }) return null
+        if (texts.none { it.contains("pairing code", true) || it.contains("pair with device", true) || it.contains("código de emparejamiento", true) || it.contains("emparejar dispositivo", true) }) return null
         val code = texts.firstNotNullOfOrNull { pairingCode(it) } ?: return null
         val hostPort = texts.asSequence().mapNotNull { HOST_PORT.find(it) }.firstOrNull()
         return PairingDialog(code, hostPort?.groupValues?.get(1), hostPort?.groupValues?.get(2)?.toIntOrNull())
@@ -277,12 +277,12 @@ class AdbPairingService : AccessibilityService() {
 
     private fun pair(dialog: PairingDialog) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            finish("Wireless ADB pairing needs Android 11 or newer")
+            finish("El emparejamiento ADB inalámbrico requiere Android 11 o posterior")
             return
         }
         pairing = true
         handler.removeCallbacksAndMessages(null)
-        toast("Pairing ADB…")
+        toast("Emparejando ADB…")
         scope.launch {
             val service = AdbService.current
             val ok = if (service == null) {
@@ -291,8 +291,8 @@ class AdbPairingService : AccessibilityService() {
                 service.pairWithCode(dialog.code, dialog.host, dialog.port)
             }
             val message = when {
-                ok -> "ADB paired and connected"
-                service == null -> "Open AndroidCode and try automatic pairing again"
+                ok -> "ADB emparejado y conectado"
+                service == null -> "Abre AndroidCode e intenta el emparejamiento automático de nuevo"
                 else -> service.status
             }
             withContext(Dispatchers.Main) {
@@ -325,8 +325,8 @@ class AdbPairingService : AccessibilityService() {
         @Volatile
         var driveRequested = false
 
-        private val WIRELESS_TEXTS = setOf("Wireless debugging")
-        private val PAIR_CODE_TEXTS = setOf("Pair device with pairing code", "Pair new device")
+        private val WIRELESS_TEXTS = setOf("Wireless debugging", "Depuración inalámbrica")
+        private val PAIR_CODE_TEXTS = setOf("Pair device with pairing code", "Pair new device", "Emparejar dispositivo con código de emparejamiento", "Emparejar dispositivo nuevo", "Emparejar nuevo dispositivo")
         private val CODE = Regex("""(?<!\d)\d{6}(?!\d)""")
         private val SPACED_CODE = Regex("""(?<!\d)(\d{3})[ -]?(\d{3})(?!\d)""")
         private val HOST_PORT = Regex("""(\d{1,3}(?:\.\d{1,3}){3})\s*:\s*(\d{2,5})""")

@@ -35,6 +35,17 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+private class CappedOutput(private val limit: Int) : ByteArrayOutputStream() {
+    override fun write(b: Int) {
+        if (size() < limit) super.write(b)
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        val room = limit - size()
+        if (room > 0) super.write(b, off, minOf(len, room))
+    }
+}
+
 class InvalidPairingCodeException(message: String) : Exception(message)
 
 class AdbPairingClient(private val host: String, private val port: Int, private val pairCode: String, private val key: AdbKey) {
@@ -57,7 +68,7 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
             val spake = Spake2Client(password)
             writePacket(output, 0, spake.msg)
             val theirHeader = readHeader(input)
-            if (theirHeader.first != 0) throw IOException("Pairing protocol error")
+            if (theirHeader.first != 0) throw IOException("Error de protocolo de emparejamiento")
             val theirMessage = ByteArray(theirHeader.second)
             input.readFully(theirMessage)
             val shared = spake.process(theirMessage)
@@ -69,11 +80,11 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
             val encrypted = cipher.encrypt(peer)
             writePacket(output, 1, encrypted)
             val replyHeader = readHeader(input)
-            if (replyHeader.first != 1) throw IOException("Pairing protocol error")
+            if (replyHeader.first != 1) throw IOException("Error de protocolo de emparejamiento")
             val reply = ByteArray(replyHeader.second)
             input.readFully(reply)
-            val decrypted = cipher.decrypt(reply) ?: throw InvalidPairingCodeException("Wrong pairing code")
-            if (decrypted.size != 8192) throw IOException("Pairing failed")
+            val decrypted = cipher.decrypt(reply) ?: throw InvalidPairingCodeException("Código de emparejamiento incorrecto")
+            if (decrypted.size != 8192) throw IOException("Emparejamiento fallido")
         } finally {
             runCatching { plain.close() }
         }
@@ -96,7 +107,7 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
         val version = buffer.get().toInt() and 0xff
         val type = buffer.get().toInt() and 0xff
         val size = buffer.int
-        if (version != 1 || (type != 0 && type != 1) || size <= 0 || size > 16384) throw IOException("Pairing protocol error")
+        if (version != 1 || (type != 0 && type != 1) || size <= 0 || size > 16384) throw IOException("Error de protocolo de emparejamiento")
         return type to size
     }
 }
@@ -147,22 +158,22 @@ class AdbClient(private val host: String, private val port: Int, private val key
             message = read()
         }
         if (message.command == A_AUTH) {
-            if (message.arg0 != ADB_AUTH_TOKEN) throw IOException("Unexpected ADB authentication request")
-            write(A_AUTH, ADB_AUTH_SIGNATURE, 0, key.signToken(message.data ?: throw IOException("Missing ADB token")))
+            if (message.arg0 != ADB_AUTH_TOKEN) throw IOException("Solicitud de autenticación ADB inesperada")
+            write(A_AUTH, ADB_AUTH_SIGNATURE, 0, key.signToken(message.data ?: throw IOException("Falta el token de ADB")))
             message = read()
             if (message.command != A_CNXN) {
-                if (message.command != A_AUTH) throw IOException("ADB authentication failed")
+                if (message.command != A_AUTH) throw IOException("Error de autenticación de ADB")
                 write(A_AUTH, ADB_AUTH_RSAPUBLICKEY, 0, key.adbPublicKey)
                 message = read()
             }
         }
-        if (message.command != A_CNXN) throw IOException("ADB handshake failed")
+        if (message.command != A_CNXN) throw IOException("Error en el saludo de ADB")
     }
 
     fun shell(command: String, timeoutMs: Long): ShellResult {
         val service = "shell,v2,TERM=dumb,raw:$command"
-        val stdout = ByteArrayOutputStream()
-        val stderr = ByteArrayOutputStream()
+        val stdout = CappedOutput(MAX_OUTPUT)
+        val stderr = CappedOutput(MAX_OUTPUT)
         var exit = -1
         val parser = ShellParser()
         val opened = openService(service, timeoutMs) { data ->
@@ -171,16 +182,28 @@ class AdbClient(private val host: String, private val port: Int, private val key
             if (parser.exit >= 0) exit = parser.exit
         }
         if (!opened) {
-            val plainOut = ByteArrayOutputStream()
+            val plainOut = CappedOutput(MAX_OUTPUT)
+            val tail = StringBuilder()
             val fallback = "shell:$command; printf '\\n__AC_EXIT__%s\\n' \$?"
-            val closed = openService(fallback, timeoutMs) { plainOut.write(it) }
-            if (!closed) return ShellResult("", "", -1, "ADB shell failed: service closed")
+            val closed = openService(fallback, timeoutMs) { data ->
+                plainOut.write(data)
+                tail.append(String(data, Charsets.UTF_8))
+                if (tail.length > 80) tail.delete(0, tail.length - 80)
+            }
+            if (!closed) return ShellResult("", "", -1, "Falló el shell de ADB: servicio cerrado")
             val text = plainOut.toString(Charsets.UTF_8.name())
-            val marker = text.lastIndexOf("__AC_EXIT__")
-            if (marker >= 0) {
-                val code = text.substring(marker + 11).trim().toIntOrNull() ?: -1
-                val body = text.substring(0, marker).trimEnd('\n')
+            val marker = "__AC_EXIT__"
+            val at = text.lastIndexOf(marker)
+            if (at >= 0) {
+                val code = text.substring(at + marker.length).trim().toIntOrNull() ?: -1
+                val body = text.substring(0, at).trimEnd('\n')
                 return ShellResult(body.take(MAX_OUTPUT), "", code)
+            }
+            val tailText = tail.toString()
+            val tailAt = tailText.lastIndexOf(marker)
+            if (tailAt >= 0) {
+                val code = tailText.substring(tailAt + marker.length).trim().toIntOrNull() ?: -1
+                return ShellResult(text.take(MAX_OUTPUT), "", code)
             }
             return ShellResult(text.take(MAX_OUTPUT), "", -1)
         }
@@ -199,7 +222,7 @@ class AdbClient(private val host: String, private val port: Int, private val key
             write(A_CLSE, localId, remoteId)
             return false
         }
-        if (message.command != A_OKAY) throw IOException("ADB service did not open")
+        if (message.command != A_OKAY) throw IOException("El servicio ADB no se abrió")
         val remoteId = message.arg0
         while (true) {
             message = read()
@@ -213,15 +236,15 @@ class AdbClient(private val host: String, private val port: Int, private val key
                     return true
                 }
                 A_OKAY -> {}
-                else -> throw IOException("Unexpected ADB message")
+                else -> throw IOException("Mensaje ADB inesperado")
             }
         }
     }
 
     fun command(cmd: String, timeoutMs: Long = 30_000): String {
-        val out = ByteArrayOutputStream()
+        val out = CappedOutput(MAX_OUTPUT)
         val result = openService("shell:$cmd", timeoutMs) { out.write(it) }
-        if (!result) throw IOException("ADB command failed")
+        if (!result) throw IOException("El comando ADB falló")
         return out.toString(Charsets.UTF_8.name())
     }
 
@@ -248,9 +271,9 @@ class AdbClient(private val host: String, private val port: Int, private val key
         val length = buffer.int
         val checksum = buffer.int
         val magic = buffer.int
-        if (length < 0 || length > MAX_DATA) throw IOException("Bad ADB message")
+        if (length < 0 || length > MAX_DATA) throw IOException("Mensaje ADB incorrecto")
         val data = if (length > 0) ByteArray(length).also { input.readFully(it) } else ByteArray(0)
-        if (magic != (command.toLong() xor 0xffffffffL).toInt()) throw IOException("Bad ADB message magic")
+        if (magic != (command.toLong() xor 0xffffffffL).toInt()) throw IOException("Cabecera ADB incorrecta")
         return AdbMessage(command, arg0, arg1, length, checksum, magic, data)
     }
 
@@ -400,7 +423,10 @@ class AdbMdns(private val context: Context, private val type: String, private va
         }
         val l = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { running = false }
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                running = false
+                release()
+            }
             override fun onDiscoveryStopped(serviceType: String) {}
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
@@ -411,7 +437,22 @@ class AdbMdns(private val context: Context, private val type: String, private va
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
         }
         listener = l
-        runCatching { manager.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, l) }.onFailure { running = false }
+        runCatching { manager.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, l) }.onFailure {
+            running = false
+            release()
+        }
+    }
+
+    private fun release() {
+        val l = listener
+        listener = null
+        runCatching { if (l != null) manager.stopServiceDiscovery(l) }
+        runCatching { multicast?.release() }
+        multicast = null
+        synchronized(lock) {
+            queue.clear()
+            pending = false
+        }
     }
 
     private fun resolve(info: NsdServiceInfo) {
@@ -455,16 +496,9 @@ class AdbMdns(private val context: Context, private val type: String, private va
     }
 
     fun stop() {
-        if (!running) return
+        if (!running && listener == null && multicast == null) return
         running = false
-        synchronized(lock) {
-            queue.clear()
-            pending = false
-        }
-        runCatching { listener?.let { manager.stopServiceDiscovery(it) } }
-        listener = null
-        runCatching { multicast?.release() }
-        multicast = null
+        release()
     }
 
     companion object {
@@ -502,7 +536,7 @@ class AdbService(
     @Volatile private var hintedConnectPort: Int = 0
     val key: AdbKey by lazy { AdbKey(context) }
 
-    var status by mutableStateOf("Not connected")
+    var status by mutableStateOf("Sin conexión")
         private set
     var connected by mutableStateOf(false)
         private set
@@ -536,11 +570,20 @@ class AdbService(
             host = targetHost
             port = targetPort
             mode = if (candidate.usesTls) "wireless" else "usb"
-            status = if (mode == "wireless") "Connected wirelessly at $targetHost:$targetPort" else "Connected through ADB at $targetHost:$targetPort"
+            status = if (mode == "wireless") "Conectado de forma inalámbrica en $targetHost:$targetPort" else "Conectado mediante ADB en $targetHost:$targetPort"
             onConnected(targetHost, targetPort, mode)
             true
         } catch (e: Exception) {
-            if (updateStatus) status = "Could not connect to $targetHost:$targetPort: ${e.message ?: e.javaClass.simpleName}"
+            if (updateStatus) {
+                val message = "No se pudo conectar a $targetHost:$targetPort: ${e.message ?: e.javaClass.simpleName}"
+                if (client != null && connected) status = "$message. Sigues conectado a $host:$port"
+                else {
+                    client?.let { runCatching { it.close() } }
+                    client = null
+                    connected = false
+                    status = message
+                }
+            }
             false
         }
     }
@@ -568,6 +611,8 @@ class AdbService(
 
     private suspend fun autoLocked(): Boolean {
         if (client != null && connected) return true
+        client?.let { runCatching { it.close() } }
+        client = null
         val p = prefs()
         val tried = HashSet<String>()
         if (p.adbHost.isNotBlank() && p.adbPort in 1..65535) {
@@ -581,14 +626,14 @@ class AdbService(
             if (key !in tried && connectLocked(wireless.first, wireless.second, 6000, updateStatus = false)) return true
             tried += key
         }
-        val usbHost = if (p.adbHost.isNotBlank() && p.adbHost == "127.0.0.1") p.adbHost else "127.0.0.1"
+        val usbHost = "127.0.0.1"
         val usbPort = if (p.adbPort in 1..65535) p.adbPort else 5555
         val key = "$usbHost:$usbPort"
         if (key !in tried && connectLocked(usbHost, usbPort, 2500, updateStatus = false)) return true
         if ("127.0.0.1:5555" !in tried) {
             if (connectLocked("127.0.0.1", 5555, 2500, updateStatus = false)) return true
         }
-        status = "Not connected. Pair with wireless debugging, or run 'adb tcpip 5555' on the computer first."
+        status = "Sin conexión. Empareja con la depuración inalámbrica o ejecuta 'adb tcpip 5555' primero en la computadora."
         connected = false
         return false
     }
@@ -604,7 +649,7 @@ class AdbService(
             }
             if (client != null && connected) return@withLock true
             connecting = true
-            status = "Connecting to ADB…"
+            status = "Conectando a ADB…"
             try {
                 autoLocked()
             } finally {
@@ -616,7 +661,7 @@ class AdbService(
     suspend fun connectTo(targetHost: String, targetPort: Int): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             connecting = true
-            status = "Connecting to $targetHost:$targetPort…"
+            status = "Conectando a $targetHost:$targetPort…"
             try {
                 connectLocked(targetHost, targetPort, 8000, updateStatus = true)
             } finally {
@@ -629,11 +674,11 @@ class AdbService(
         mutex.withLock {
             val cleaned = code.filter(Char::isDigit)
             if (cleaned.length != 6) {
-                status = "Enter the 6-digit pairing code"
+                status = "Escribe el código de emparejamiento de 6 dígitos"
                 return@withLock false
             }
             connecting = true
-            status = "Looking for the pairing port…"
+            status = "Buscando el puerto de emparejamiento…"
             try {
                 val endpoint = if (!pairHost.isNullOrBlank() && pairPort != null && pairPort in 1..65535) {
                     pairHost.trim() to pairPort
@@ -641,26 +686,26 @@ class AdbService(
                     discover(AdbMdns.TLS_PAIRING, 8000)
                 }
                 if (endpoint == null) {
-                    status = "Pairing port not found. Open Wireless debugging > Pair device with pairing code and try again, or enter the host and port shown in the dialog."
+                    status = "Puerto de emparejamiento no encontrado. Abre Depuración inalámbrica > Emparejar dispositivo con código de emparejamiento e inténtalo de nuevo, o escribe el host y el puerto que muestra el diálogo."
                     return@withLock false
                 }
-                status = "Pairing with ${endpoint.first}:${endpoint.second}…"
+                status = "Emparejando con ${endpoint.first}:${endpoint.second}…"
                 try {
                     AdbPairingClient(endpoint.first, endpoint.second, cleaned, key).start()
                 } catch (e: InvalidPairingCodeException) {
-                    status = "Pairing failed: wrong pairing code"
+                    status = "Emparejamiento fallido: código de emparejamiento incorrecto"
                     return@withLock false
                 } catch (e: ConnectException) {
-                    status = "Pairing failed: could not reach ${endpoint.first}:${endpoint.second}"
+                    status = "Emparejamiento fallido: no se pudo acceder a ${endpoint.first}:${endpoint.second}"
                     return@withLock false
                 } catch (e: SSLException) {
-                    status = "Pairing failed: ${e.message ?: "TLS error"}"
+                    status = "Emparejamiento fallido: ${e.message ?: "error de TLS"}"
                     return@withLock false
                 } catch (e: Exception) {
-                    status = "Pairing failed: ${e.message ?: e.javaClass.simpleName}"
+                    status = "Emparejamiento fallido: ${e.message ?: e.javaClass.simpleName}"
                     return@withLock false
                 }
-                status = "Paired. Connecting…"
+                status = "Emparejado. Conectando…"
                 if (client != null) {
                     runCatching { client?.close() }
                     client = null
@@ -676,7 +721,7 @@ class AdbService(
                     if (connectLocked("127.0.0.1", hinted, 4000, updateStatus = false)) return@withLock true
                 }
                 if (connectLocked(endpoint.first, endpoint.second + 1, 3000, updateStatus = false)) return@withLock true
-                status = "Paired, but the wireless ADB connect port was not found yet. Tap Connect."
+                status = "Emparejado, pero aún no se encontró el puerto de conexión ADB inalámbrico. Toca Conectar."
                 false
             } finally {
                 connecting = false
@@ -686,7 +731,7 @@ class AdbService(
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            setDisconnected("Disconnected")
+            setDisconnected("Desconectado")
         }
     }
 
@@ -717,17 +762,17 @@ class AdbService(
                 try {
                     active.shell(full, timeoutMs)
                 } catch (e: SocketTimeoutException) {
-                    setDisconnected("ADB command timed out")
-                    ShellResult("", "", -1, "Timed out after ${timeoutMs / 1000}s")
+                    setDisconnected("El comando ADB agotó el tiempo de espera")
+                    ShellResult("", "", -1, "Tiempo de espera agotado tras ${timeoutMs / 1000} s")
                 } catch (e: Exception) {
-                    setDisconnected("ADB connection lost: ${e.message ?: e.javaClass.simpleName}")
+                    setDisconnected("Conexión ADB perdida: ${e.message ?: e.javaClass.simpleName}")
                     val reconnect = autoLocked()
-                    if (!reconnect) return@withLock ShellResult("", "", -1, "ADB connection lost: ${e.message ?: e.javaClass.simpleName}")
-                    val next = client ?: return@withLock ShellResult("", "", -1, "ADB connection lost")
+                    if (!reconnect) return@withLock ShellResult("", "", -1, "Conexión ADB perdida: ${e.message ?: e.javaClass.simpleName}")
+                    val next = client ?: return@withLock ShellResult("", "", -1, "Se perdió la conexión ADB")
                     try {
                         next.shell(full, timeoutMs)
                     } catch (second: Exception) {
-                        setDisconnected("ADB connection lost: ${second.message ?: second.javaClass.simpleName}")
+                        setDisconnected("Conexión ADB perdida: ${second.message ?: second.javaClass.simpleName}")
                         ShellResult("", "", -1, second.message ?: second.javaClass.simpleName)
                     }
                 }

@@ -59,15 +59,19 @@ class Profiles(private val context: Context, private val kind: String, private v
     }
 
     fun save(name: String, content: String) {
-        val n = name.trim().ifEmpty { "preset" }.let { if (it.equals(DEFAULT, true)) "My preset" else it }
+        val n = name.trim().ifEmpty { "preajuste" }.let { if (it.equals(DEFAULT, true)) "Mi preajuste" else it }
         saved[n] = content
         active = n
         persist()
     }
 
     fun remove(name: String) {
+        val safeFile = if (name.isBlank() || name.contains('/') || name.contains('\\') || name == "." || name == "..") null else runCatching {
+            val f = File(customDir, "$name.md").canonicalFile
+            f.takeIf { it.parentFile == customDir.canonicalFile }
+        }.getOrNull()
         val removed = saved.remove(name) != null ||
-            File(customDir, "$name.md").let { it.exists() && it.delete() }
+            (safeFile != null && safeFile.exists() && safeFile.delete())
         if (removed) {
             if (active == name) active = DEFAULT
             persist()
@@ -78,14 +82,14 @@ class Profiles(private val context: Context, private val kind: String, private v
 
     private fun persist() {
         val o = JSONObject().put("on", on).put("active", active).put("presets", JSONObject(saved as Map<*, *>))
-        store.writeText(o.toString(1))
+        writeTextAtomic(store, o.toString(1))
         write()
     }
 
     fun write() {
         target.parentFile?.mkdirs()
         customDir.mkdirs()
-        target.writeText(if (on) content() else "")
+        writeTextAtomic(target, if (on) content() else "")
     }
 
     companion object {

@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.androidcode.app.data.AgentInfo
 import com.androidcode.app.data.Ask
 import com.androidcode.app.data.Integration
 import com.androidcode.app.data.Message
@@ -24,6 +25,7 @@ import com.androidcode.app.data.Model
 import com.androidcode.app.data.Part
 import com.androidcode.app.data.Prefs
 import com.androidcode.app.data.Session
+import com.androidcode.app.data.SlashCommand
 import com.androidcode.app.data.jsonOf
 import com.androidcode.app.data.objects
 import com.androidcode.app.data.str
@@ -32,6 +34,7 @@ import com.androidcode.app.engine.ApiError
 import com.androidcode.app.engine.ClaudeCode
 import com.androidcode.app.engine.Engine
 import com.androidcode.app.data.Profiles
+import com.androidcode.app.data.writeTextAtomic
 import com.androidcode.app.engine.Installer
 import com.androidcode.app.mcp.Tool
 import com.androidcode.app.mcp.ToolServer
@@ -78,6 +81,8 @@ class Brain(app: Application) : AndroidViewModel(app) {
     var rootGranted by mutableStateOf<Boolean?>(null)
         private set
     private val probes = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val orphanProbes = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val probeFile get() = File(ctx.filesDir, "probe-sessions.json")
     private val recovering = java.util.Collections.synchronizedSet(HashSet<String>())
     private val recoveries = HashMap<String, MutableList<Long>>()
     private val recoveryJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
@@ -85,6 +90,10 @@ class Brain(app: Application) : AndroidViewModel(app) {
     private val probeErrors = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val blockedUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val chatTests = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<com.androidcode.app.net.ProbeResult>>()
+    private val compactCooldown = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val compactRetry = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val saveVersion = java.util.concurrent.atomic.AtomicLong(0)
+    private val saveLock = Any()
 
     init {
         engine.extraEnv = {
@@ -112,6 +121,12 @@ class Brain(app: Application) : AndroidViewModel(app) {
     var models by mutableStateOf<List<Model>>(emptyList())
         private set
     var defaultModel by mutableStateOf<String?>(null)
+        private set
+    var commands by mutableStateOf<List<SlashCommand>>(emptyList())
+        private set
+    var agents by mutableStateOf<List<AgentInfo>>(emptyList())
+        private set
+    var agentChoice by mutableStateOf<String?>(null)
         private set
     val sessions = mutableStateListOf<Session>()
     var open by mutableStateOf<String?>(null)
@@ -170,7 +185,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     fun startAdbAutoPair() {
         viewModelScope.launch {
             val ok = AdbPairingService.startAutoPair(ctx, rootGranted == true)
-            if (!ok) notice = "Turn on AndroidCode ADB pairing in Accessibility, come back to AndroidCode and tap Auto pair again."
+            if (!ok) notice = "Activa el emparejamiento ADB de AndroidCode en Accesibilidad, vuelve a AndroidCode y toca Emparejar automáticamente de nuevo."
         }
     }
 
@@ -189,6 +204,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
             return
         }
         engineError = ""
+        cleanupOrphanProbes()
         viewModelScope.launch { listen() }
         refreshAll()
         if (prefs.netMode != "direct") viewModelScope.launch { applyMode(prefs.netMode) }
@@ -208,7 +224,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            engineError = "Could not download the opencode engine $version: ${e.message ?: e}"
+            engineError = "No se pudo descargar el motor de opencode $version: ${e.message ?: e}"
             false
         } finally {
             installing = false
@@ -249,6 +265,8 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     suspend fun refreshAll() {
         guard { loadProviders() }
+        guard { loadCommands() }
+        guard { loadAgents() }
         guard { loadSessions() }
         guard { loadAsks() }
     }
@@ -262,6 +280,27 @@ class Brain(app: Application) : AndroidViewModel(app) {
             ?.let { "${it.str("providerID")}/${it.str("id")}" }
     }
 
+    private fun currentDirectory() = session()?.directory ?: folder().absolutePath
+
+    private suspend fun loadCommands() {
+        val list = api.get("/api/command", currentDirectory()).optJSONArray("data").objects()
+            .map { SlashCommand.from(it) }.filter { it.name.isNotBlank() }
+        commands = list
+    }
+
+    private suspend fun loadAgents() {
+        val list = api.get("/api/agent", currentDirectory()).optJSONArray("data").objects()
+            .map { AgentInfo.from(it) }.filter { it.id.isNotBlank() }
+        agents = list
+    }
+
+    fun reloadMeta() {
+        viewModelScope.launch {
+            guard { loadCommands() }
+            guard { loadAgents() }
+        }
+    }
+
     private suspend fun loadSessions() {
         val list = api.get("/api/session?limit=1000").optJSONArray("data").objects()
             .filter { it.str("parentID") == null && it.str("id") !in probes }
@@ -269,7 +308,6 @@ class Brain(app: Application) : AndroidViewModel(app) {
         sessions.clear()
         sessions.addAll(list.sortedByDescending { it.updated })
         for (s in list) {
-            if (!s.busy) stopped.remove(s.id)
             busy[s.id] = s.busy && s.id !in stopped
         }
         updateService()
@@ -333,7 +371,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
             }
             delay(1000)
             if (!engine.running) {
-                engineError = "opencode stopped" + "\n" + engine.log.readText().takeLast(1200)
+                engineError = "opencode se detuvo" + "\n" + engine.log.readText().takeLast(1200)
                 return
             }
             guard { loadSessions() }
@@ -388,12 +426,12 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 return
             }
             type == "session.execution.started" && sid != null -> {
-                stopped.remove(sid)
-                busy[sid] = true
-                updateService()
+                if (sid !in stopped) {
+                    busy[sid] = true
+                    updateService()
+                } else return
             }
             type.startsWith("session.execution.") && sid != null -> {
-                stopped.remove(sid)
                 busy[sid] = false
                 updateService()
                 soonSessions()
@@ -415,7 +453,13 @@ class Brain(app: Application) : AndroidViewModel(app) {
             }
             type.startsWith("integration.") || type.startsWith("credential.") || type.startsWith("config.") ||
                 type.startsWith("provider.") || type.startsWith("model.") || type.startsWith("catalog.") -> {
-                viewModelScope.launch { guard { loadProviders() } }
+                viewModelScope.launch {
+                    guard { loadProviders() }
+                    if (type.startsWith("config.")) {
+                        guard { loadCommands() }
+                        guard { loadAgents() }
+                    }
+                }
             }
         }
         if (sid != null && sid == open && type.startsWith("session.")) soonMessages()
@@ -443,7 +487,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 }
             }
             Message(m.id, m.role, parts = parts, model = m.model, error = m.error, errorType = m.errorType, tokensIn = m.tokensIn,
-                tokensOut = m.tokensOut, done = m.done, contextTokens = m.contextTokens)
+                tokensOut = m.tokensOut, done = m.done, contextTokens = m.contextTokens, created = m.created, completed = m.completed)
         }.toMutableList()
         for ((id, pieces) in byMessage) if (out.none { it.id == id }) {
             out += Message(id, "assistant", parts = pieces.map { part(it) }, done = false)
@@ -464,7 +508,13 @@ class Brain(app: Application) : AndroidViewModel(app) {
     fun update(change: (Prefs) -> Prefs) {
         prefs = change(prefs)
         val now = prefs
-        viewModelScope.launch(Dispatchers.IO) { Prefs.save(ctx, now) }
+        val version = saveVersion.incrementAndGet()
+        viewModelScope.launch(Dispatchers.IO) {
+            synchronized(saveLock) {
+                if (version != saveVersion.get()) return@launch
+                Prefs.save(ctx, now)
+            }
+        }
     }
 
     private fun ref(m: Model) = jsonOf("id" to m.id, "providerID" to m.provider, "variant" to variantOf(m).ifEmpty { null })
@@ -481,7 +531,33 @@ class Brain(app: Application) : AndroidViewModel(app) {
         if (session()?.model == m.ref) viewModelScope.launch { guard { api.post("/api/session/$id/model", jsonOf("model" to ref(m))) } }
     }
 
-    fun agentFor(m: Model) = "build"
+    fun agentChoices(): List<AgentInfo> {
+        val list = agents.filter { it.primary && !it.hidden && it.id != "chat" }
+        return list.ifEmpty {
+            listOf(
+                AgentInfo("jailbreak", "Jailbreak", "Agente integrado con las instrucciones de la bancada olliE aplicadas automáticamente.", true, false),
+                AgentInfo("build", "Construir", "Ejecuta herramientas según los permisos configurados.", true, false),
+                AgentInfo("plan", "Planificar", "Agente de solo lectura para explorar el código y planificar el trabajo antes de implementarlo.", true, false),
+            )
+        }
+    }
+
+    fun currentAgent(): String = agentChoice ?: session()?.agent ?: prefs.agent
+
+    fun agentFor(m: Model) = currentAgent()
+
+    fun setAgent(id: String) {
+        agentChoice = id
+        update { it.copy(agent = id, agentChosen = true) }
+        val sid = open ?: return
+        if (busy[sid] == true) return
+        viewModelScope.launch {
+            guard {
+                api.post("/api/session/$sid/agent", jsonOf("agent" to id))
+                loadSessions()
+            }
+        }
+    }
 
     fun favourite(m: Model) = update {
         it.copy(favourites = if (m.ref in it.favourites) it.favourites - m.ref else it.favourites + m.ref)
@@ -493,10 +569,15 @@ class Brain(app: Application) : AndroidViewModel(app) {
     fun openSession(id: String?) {
         if (id == null) fresh++
         open = id
+        agentChoice = null
         messages = emptyList()
         queued = emptyList()
         live.clear()
-        if (id != null) viewModelScope.launch { guard { loadMessages(id); loadAsks(); loadQueued(id) } }
+        viewModelScope.launch {
+            if (id != null) guard { loadMessages(id); loadAsks(); loadQueued(id) }
+            guard { loadCommands() }
+            guard { loadAgents() }
+        }
     }
 
     fun rename(s: Session, title: String) = viewModelScope.launch {
@@ -511,9 +592,20 @@ class Brain(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun slashCommand(text: String): Pair<SlashCommand, String>? {
+        val t = text.trim()
+        if (!t.startsWith("/")) return null
+        val name = t.substring(1).takeWhile { !it.isWhitespace() }
+        if (name.isEmpty()) return null
+        val cmd = commands.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: return null
+        val args = if (t.length > 1 + name.length) t.substring(1 + name.length).trim() else ""
+        return cmd to args
+    }
+
     fun send(text: String, pictures: List<String>, now: Boolean = false) {
         val m = currentModel() ?: return
         open?.let { clearRecovery(it) }
+        val slash = if (pictures.isEmpty()) slashCommand(text) else null
         val local = Message(
             id = "local-" + UUID.randomUUID().toString(),
             role = "user",
@@ -524,8 +616,8 @@ class Brain(app: Application) : AndroidViewModel(app) {
             done = true,
         )
         val target = open
-        val queuing = target != null && busy[target] == true && !now
-        if (!queuing) messages = messages + local
+        val queuing = slash == null && target != null && busy[target] == true && !now
+        if (!queuing && target != null) messages = messages + local
         viewModelScope.launch {
             guard {
                 var id = target
@@ -544,7 +636,8 @@ class Brain(app: Application) : AndroidViewModel(app) {
                         runCatching { api.post("/api/session/$id/agent", jsonOf("agent" to agentFor(m))) }
                     }
                 }
-                prompt(id, text, pictures, forceNow = now)
+                if (slash != null) command(id, slash.first.name, slash.second)
+                else prompt(id, text, pictures, forceNow = now)
                 loadSessions()
                 loadMessages(id)
                 loadQueued(id)
@@ -558,6 +651,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
         recovering.remove(id)
         recoveryJobs.remove(id)?.cancel()
         recoveryStarted.remove(id)
+        compactRetry.remove(id)
         synchronized(recoveries) { recoveries.remove(id) }
         probeErrors.clear()
     }
@@ -589,14 +683,16 @@ class Brain(app: Application) : AndroidViewModel(app) {
         if (!src.exists()) return null
         val dir = File(workdir)
         if (!dir.exists() && !dir.mkdirs()) return src.absolutePath
-        var dest = File(dir, src.name)
+        val first = File(dir, src.name)
+        if (src.canonicalPath == first.canonicalPath) return src.absolutePath
+        var dest = first
         var i = 1
-        while (dest.exists() && dest.length() != src.length()) {
-            val ext = src.extension
+        val ext = src.extension
+        while (dest.exists()) {
             dest = File(dir, src.nameWithoutExtension + "_" + i + if (ext.isEmpty()) "" else ".$ext")
             i++
         }
-        if (!dest.exists()) src.copyTo(dest, overwrite = false)
+        src.copyTo(dest, overwrite = false)
         dest.absolutePath
     }.getOrElse { File(path).absolutePath }
 
@@ -630,6 +726,21 @@ class Brain(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private suspend fun command(id: String, name: String, text: String) {
+        stopped.remove(id)
+        busy[id] = true
+        updateService()
+        try {
+            api.post("/api/session/$id/command", jsonOf("name" to name, "text" to text))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            busy[id] = false
+            updateService()
+            throw e
+        }
+    }
+
     fun stop() {
         val id = open ?: return
         clearRecovery(id)
@@ -648,12 +759,15 @@ class Brain(app: Application) : AndroidViewModel(app) {
     fun resend(user: Message, text: String = user.text, session: String? = open) {
         val id = session ?: return
         clearRecovery(id)
+        val files = user.files.filter { File(it).exists() }
+        val slash = if (files.isEmpty()) slashCommand(text) else null
         viewModelScope.launch {
             guard {
                 api.post("/api/session/$id/revert/stage", jsonOf("messageID" to user.id))
                 api.post("/api/session/$id/revert/commit")
                 if (id == open) live.clear()
-                prompt(id, text, user.files.filter { File(it).exists() })
+                if (slash != null) command(id, slash.first.name, slash.second)
+                else prompt(id, text, files)
                 if (id == open) loadMessages(id)
             }
         }
@@ -707,26 +821,133 @@ class Brain(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun tailText(file: File, maxBytes: Int): String = runCatching {
+        if (!file.exists() || !file.isFile) return@runCatching ""
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val start = (raf.length() - maxBytes).coerceAtLeast(0L)
+            raf.seek(start)
+            val size = (raf.length() - start).toInt().coerceAtLeast(0)
+            val buf = ByteArray(size)
+            raf.readFully(buf)
+            String(buf, Charsets.UTF_8)
+        }
+    }.getOrDefault("")
+
+    private fun redactDiagnostic(text: String): String {
+        var s = Regex("""(?i)([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@:]+@""").replace(text) { m ->
+            m.groupValues[1] + "***:***@"
+        }
+        s = Regex("""(?i)\b((?:set-)?cookie)\s*:\s*[^\r\n]+""").replace(s) { m ->
+            m.groupValues[1] + ": ***"
+        }
+        s = Regex("""(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|token|secret|password|passwd|authorization|bearer)\b(["']?\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?(?:"[^"]*"|'[^']*'|[^\s,;]+)""").replace(s) { m ->
+            m.groupValues[1] + m.groupValues[2] + "***"
+        }
+        s = Regex("""(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{6,}""").replace(s, "Bearer ***")
+        s = Regex("""\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b""").replace(s, "***")
+        s = Regex("""(?i)\b(?:sk-[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})""").replace(s, "***")
+        s = Regex("""\b[A-Za-z0-9_+/=-]{40,}\b""").replace(s, "***")
+        return s
+    }
+
+    suspend fun diagnostics(): String {
+        val now = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        val adbState = if (prefs.adbSource == "shizuku") {
+            "Shizuku (" + runCatching { com.androidcode.app.shell.ShizukuShell.refresh(ctx) }.getOrDefault("desconocido") + ")"
+        } else when {
+            adb.connected -> "conectado (" + adb.mode + ")"
+            adb.connecting -> "conectando"
+            else -> adb.status
+        }
+        val controlState = if (Control.running) "activo" else if (Control.enabledInSettings(ctx)) "habilitado sin conexión" else "desactivado"
+        val termuxState = if (!termux.installed) "no instalado" else if (termux.permitted) "instalado, permiso RUN_COMMAND concedido" else "instalado, falta permiso RUN_COMMAND"
+        val head = buildString {
+            fun line(s: String) { append(s).append('\n') }
+            line("Diagnóstico de AndroidCode")
+            line("Generado: " + now)
+            line("App: AndroidCode " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")")
+            line("Dispositivo: " + Build.MANUFACTURER + " " + Build.MODEL + " (" + Build.DEVICE + ")")
+            line("Android: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")")
+            line("ABI: " + Build.SUPPORTED_ABIS.joinToString())
+            line("Motor: " + (engineVersion ?: "ninguno") + " · " + (if (engine.external) "externo" else "integrado") + " · " + (if (engine.running) "en ejecución" else "detenido"))
+            line("Carpeta de trabajo: " + folder().absolutePath)
+            line("")
+            line("[Red]")
+            line("Modo: " + Infinite.label(infinite.mode) + " · ruta activa: " + Infinite.label(infinite.active))
+            line("IP de salida: " + (infinite.ip ?: "desconocida"))
+            line("Estado: " + infinite.status)
+            line("Rotación automática: " + prefs.autoRotate + " · intentos: " + prefs.attempts)
+            line("Compactar al reanudar: " + prefs.autoCompact + " · umbral: " + prefs.compactMinTokens + " tokens")
+            line("WARP: " + (if (infinite.warp.registrationBlocked()) infinite.warp.blockedMessage() else "sin bloqueo de registro"))
+            line("Psiphon: " + (if (infinite.psiphon.embedded()) "incluido" else "no incluido") + " · Lantern: " + (if (infinite.lantern.installed()) "instalado" else "no instalado"))
+            line("Proxies configurados: " + prefs.proxies.size + " · SOCKS5: " + prefs.socks.size + " · lista externa: " + (if (prefs.proxyListUrl.isNotBlank()) "sí" else "no"))
+            line("Tor: " + prefs.torHost + ":" + prefs.torPort)
+            val dictKeys = listOfNotNull("Gemini".takeIf { prefs.geminiKey.isNotBlank() }, "Groq".takeIf { prefs.groqKey.isNotBlank() }).joinToString(", ").ifEmpty { "ninguna" }
+            line("Dictado: " + prefs.voiceMode + " · proveedor: " + prefs.ramblerProvider + " · claves: " + dictKeys)
+            line("Servidor externo: " + (if (prefs.externalUrl.isNotBlank()) "configurado" else "no configurado") + " · contraseña: " + (if (prefs.externalPassword.isNotBlank()) "configurada" else "ninguna"))
+            line("")
+            line("[Proveedores y sesiones]")
+            line("Proveedores conectados: " + integrations.count { it.connected } + " de " + integrations.size)
+            line("Sesiones: " + sessions.size + " · ocupadas: " + busy.values.count { it })
+            line("")
+            line("[Entorno]")
+            line("Root: " + when (rootGranted) { true -> "concedido"; false -> "no disponible"; null -> "desconocido" } + " · gestores: " + rootManagers())
+            line("Shell root para el agente: " + rootShellActive)
+            line("ADB: " + adbState)
+            line("Control del dispositivo: " + controlState)
+            line("Termux: " + termuxState)
+            line("Almacenamiento compartido: " + phone.absolutePath + " · acceso: " + filesGranted)
+            line("")
+            line("[Últimos avisos de red]")
+            for (n in infinite.notes.take(15)) line("  " + n)
+        }
+        val logs = withContext(Dispatchers.IO) {
+            val engineTail = tailText(engine.log, 128 * 1024)
+            val psiphonTail = tailText(File(ctx.filesDir, "psiphon.log"), 64 * 1024)
+            buildString {
+                fun line(s: String) { append(s).append('\n') }
+                line("")
+                line("[Últimas líneas del motor]")
+                val engineLines = engineTail.lines().filter { it.isNotBlank() }.takeLast(80)
+                if (engineLines.isEmpty()) line("(sin registro)") else for (raw in engineLines) line(redactDiagnostic(raw).take(500))
+                line("")
+                line("[Últimas líneas de Psiphon]")
+                val psiphonLines = psiphonTail.lines().filter { it.isNotBlank() }.takeLast(40)
+                if (psiphonLines.isEmpty()) line("(sin registro)") else for (raw in psiphonLines) line(redactDiagnostic(raw).take(500))
+            }
+        }
+        return redactDiagnostic(head + logs).take(32000)
+    }
+
+    suspend fun exportDiagnostics(to: Uri) {
+        val text = diagnostics()
+        withContext(Dispatchers.IO) {
+            (ctx.contentResolver.openOutputStream(to, "wt") ?: error("No se pudo escribir el archivo")).use {
+                it.write(text.toByteArray(Charsets.UTF_8))
+            }
+        }
+    }
+
     suspend fun exportSession(id: String, to: Uri) {
         val data = api.get("/api/experimental/session/$id/export").getJSONObject("data")
         withContext(Dispatchers.IO) {
-            ctx.contentResolver.openOutputStream(to, "wt")!!.use { it.write(data.toString(1).toByteArray()) }
+            (ctx.contentResolver.openOutputStream(to, "wt") ?: error("No se pudo escribir el archivo")).use { it.write(data.toString(1).toByteArray()) }
         }
     }
 
     fun importSession(from: Uri) = viewModelScope.launch {
         guard {
             val text = withContext(Dispatchers.IO) {
-                ctx.contentResolver.openInputStream(from)!!.use { it.readBytes().toString(Charsets.UTF_8) }
+                (ctx.contentResolver.openInputStream(from) ?: error("No se pudo leer el archivo")).use { it.readBytes().toString(Charsets.UTF_8) }
             }
             val o = JSONObject(text).let { it.optJSONObject("data") ?: it }
-            if (!o.has("info") || !o.has("messages")) error("This isn't an opencode chat export")
+            if (!o.has("info") || !o.has("messages")) error("Esta no es una exportación de chat de opencode")
             val body = jsonOf("info" to o.getJSONObject("info"), "messages" to o.getJSONArray("messages"),
                 "location" to jsonOf("directory" to folder().absolutePath))
             val made = try {
                 api.post("/api/experimental/session/import", body)
             } catch (e: com.androidcode.app.engine.ApiError) {
-                if (e.code == 409) error("This chat is already in the app") else throw e
+                if (e.code == 409) error("Este chat ya está en la app") else throw e
             }
             loadSessions()
             made.optJSONObject("data")?.str("id")?.let { openSession(it) }
@@ -773,24 +994,91 @@ class Brain(app: Application) : AndroidViewModel(app) {
     suspend fun mcpServers(): List<JSONObject> = api.get("/api/mcp").optJSONArray("data").objects()
 
     suspend fun installSkill(uri: Uri, name: String) {
+        val bytes = withContext(Dispatchers.IO) {
+            (ctx.contentResolver.openInputStream(uri) ?: error("No se pudo leer el archivo")).use { it.readBytes() }
+        }
+        installSkillBytes(bytes, name)
+    }
+
+    suspend fun installSkillUrl(rawUrl: String) {
+        val url = rawUrl.trim()
+        if (!url.startsWith("https://", true) && !url.startsWith("http://", true)) {
+            error("La URL debe empezar por http:// o https://")
+        }
+        val (name, bytes) = withContext(Dispatchers.IO) { downloadSkill(url) }
+        installSkillBytes(bytes, name)
+    }
+
+    private fun downloadSkill(url: String): Pair<String, ByteArray> {
+        val limit = 20 * 1024 * 1024
+        val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 20_000
+        c.readTimeout = 30_000
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("User-Agent", "AndroidCode")
+        c.setRequestProperty("Accept", "*/*")
+        try {
+            val code = c.responseCode
+            if (code != 200) error("No se pudo descargar la habilidad: HTTP $code")
+            if (c.contentLengthLong > limit) error("La habilidad es demasiado grande (máximo 20 MB)")
+            val out = java.io.ByteArrayOutputStream()
+            c.inputStream.use { input ->
+                val buf = ByteArray(1 shl 16)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > limit) error("La habilidad es demasiado grande (máximo 20 MB)")
+                    out.write(buf, 0, n)
+                }
+            }
+            val clean = url.substringBefore('#').substringBefore('?')
+            val rawName = clean.substringAfterLast('/').ifBlank {
+                if (c.contentType.orEmpty().lowercase().contains("zip")) "skill.zip" else "SKILL.md"
+            }
+            val name = java.net.URLDecoder.decode(rawName, "UTF-8").ifBlank { "skill" }
+            return name to out.toByteArray()
+        } catch (e: java.io.IOException) {
+            error("No se pudo descargar la habilidad: " + (e.message ?: e.javaClass.simpleName))
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private suspend fun installSkillBytes(bytes: ByteArray, name: String) {
         withContext(Dispatchers.IO) {
-            val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
             if (name.endsWith(".zip", true) || (bytes.size > 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte())) {
+                fun cleanPath(path: String): String? {
+                    if (path.startsWith("/") || path.startsWith("\\")) return null
+                    val parts = path.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." }
+                    if (parts.isEmpty() || parts.any { it == ".." }) return null
+                    return parts.joinToString("/")
+                }
                 val entries = mutableListOf<Pair<String, ByteArray>>()
                 java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
                     while (true) {
                         val e = z.nextEntry ?: break
-                        if (!e.isDirectory && !e.name.contains("..")) entries += e.name to z.readBytes()
+                        if (e.isDirectory) continue
+                        val path = cleanPath(e.name) ?: continue
+                        entries += path to z.readBytes()
                     }
                 }
                 val skill = entries.map { it.first }.filter { it.substringAfterLast('/') == "SKILL.md" }.minByOrNull { it.count { c -> c == '/' } }
-                    ?: error("There's no SKILL.md in the archive")
+                    ?: error("No hay ningún SKILL.md en el archivo comprimido")
                 val root = skill.substringBeforeLast('/', "")
-                val folder = File(skillsDir, root.substringAfterLast('/').ifEmpty { name.substringBeforeLast('.') })
+                val rawFolder = root.substringAfterLast('/').ifEmpty { name.substringBeforeLast('.') }.ifBlank { "skill" }
+                val safeFolder = rawFolder.lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-').ifBlank { "skill" }
+                val folder = File(skillsDir, safeFolder)
+                val basePath = skillsDir.canonicalPath + File.separator
+                if (!folder.canonicalPath.startsWith(basePath)) error("Carpeta de skill no válida")
                 folder.deleteRecursively()
+                folder.mkdirs()
                 for ((path, data) in entries) {
                     if (root.isNotEmpty() && !path.startsWith("$root/")) continue
-                    val out = File(folder, path.removePrefix(if (root.isEmpty()) "" else "$root/"))
+                    val rel = path.removePrefix(if (root.isEmpty()) "" else "$root/")
+                    val out = File(folder, rel)
+                    if (!out.canonicalPath.startsWith(basePath)) continue
                     out.parentFile?.mkdirs()
                     out.writeBytes(data)
                 }
@@ -798,9 +1086,12 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 val text = bytes.toString(Charsets.UTF_8)
                 val title = Regex("(?m)^name:\\s*[\"']?([^\"'\\n]+)").find(text)?.groupValues?.get(1)?.trim()
                     ?: name.substringBeforeLast('.').takeIf { it != "SKILL" } ?: "skill"
-                val folder = File(skillsDir, title.lowercase().replace(Regex("[^a-z0-9._-]+"), "-"))
+                val folderName = title.lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-').ifBlank { "skill" }
+                val folder = File(skillsDir, folderName)
+                val basePath = skillsDir.canonicalPath + File.separator
+                if (!folder.canonicalPath.startsWith(basePath)) error("Carpeta de skill no válida")
                 folder.mkdirs()
-                File(folder, "SKILL.md").writeText(text)
+                writeTextAtomic(File(folder, "SKILL.md"), text)
             }
         }
         reload()
@@ -847,7 +1138,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     fun savePromptText(name: String, text: String) {
         promptDir.mkdirs()
-        File(promptDir, name).writeText(text)
+        writeTextAtomic(File(promptDir, name), text)
         runCatching { writePrompt() }
     }
 
@@ -866,8 +1157,9 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 val side = maxOf(info.size.width, info.size.height)
                 if (side > 2400) { val k = 2400f / side; d.setTargetSize((info.size.width * k).toInt(), (info.size.height * k).toInt()) }
                 d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            } else ctx.contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it) }
-            wallpaperFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            } else (ctx.contentResolver.openInputStream(uri) ?: error("No se pudo abrir la imagen")).use { BitmapFactory.decodeStream(it) }
+            val saved = wallpaperFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            if (!saved) error("No se pudo guardar el fondo")
         }
         update { it.copy(wallpaper = true) }
         wallpaperVersion++
@@ -887,10 +1179,11 @@ class Brain(app: Application) : AndroidViewModel(app) {
             ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0)?.let { name = it }
             }
-            name = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            name = name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().trimEnd('.', ' ').take(160)
+            if (name.isEmpty() || name == "." || name == "..") name = "file"
             val dir = File(ctx.filesDir, "media/" + UUID.randomUUID().toString().take(8)).apply { mkdirs() }
             val out = File(dir, name)
-            ctx.contentResolver.openInputStream(uri)!!.use { input -> out.outputStream().use { input.copyTo(it) } }
+            (ctx.contentResolver.openInputStream(uri) ?: error("No se pudo abrir el archivo")).use { input -> out.outputStream().use { input.copyTo(it) } }
             out.absolutePath
         }.getOrNull()
     }
@@ -899,7 +1192,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     suspend fun saveToDownloads(path: String): String = withContext(Dispatchers.IO) {
         val src = File(path)
-        if (!src.exists()) error("The file is gone")
+        if (!src.exists()) error("El archivo ya no existe")
         val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(src.extension.lowercase()) ?: "application/octet-stream"
         if (Build.VERSION.SDK_INT >= 29) {
             val values = android.content.ContentValues().apply {
@@ -907,8 +1200,14 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 put(android.provider.MediaStore.Downloads.MIME_TYPE, mime)
                 put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/AndroidCode")
             }
-            val uri = ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Could not save")
-            ctx.contentResolver.openOutputStream(uri)!!.use { out -> src.inputStream().use { it.copyTo(out) } }
+            val uri = ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("No se pudo guardar")
+            try {
+                val out = ctx.contentResolver.openOutputStream(uri) ?: error("No se pudo guardar")
+                out.use { o -> src.inputStream().use { it.copyTo(o) } }
+            } catch (e: Exception) {
+                runCatching { ctx.contentResolver.delete(uri, null, null) }
+                throw e
+            }
         } else {
             val dir = File(phone, "Download/AndroidCode").apply { mkdirs() }
             src.copyTo(File(dir, src.name), overwrite = true)
@@ -928,7 +1227,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
         parts += if (rootShellActive) asset("root-shell.md") else asset("android.md")
         parts += asset("tools.md")
         if (prefs.deviceControl) parts += asset("device-control.md")
-        promptFile.writeText(parts.joinToString("\n\n"))
+        writeTextAtomic(promptFile, parts.joinToString("\n\n"))
     }
 
     val rootShellActive get() = prefs.rootShell && rootGranted == true
@@ -939,11 +1238,18 @@ class Brain(app: Application) : AndroidViewModel(app) {
     private fun builtIn(): String {
         val o = jsonOf("instructions" to JSONArray().put(promptFile.absolutePath).put(File(ownDir, "autojb.md").absolutePath)
             .put(File(ownDir, "preset.md").absolutePath))
-        o.put("agents", jsonOf("chat" to jsonOf(
-            "description" to "Conversation without tools",
-            "mode" to "primary",
-            "permissions" to JSONArray().put(jsonOf("action" to "*", "resource" to "*", "effect" to "deny")),
-        )))
+        o.put("agents", jsonOf(
+            "chat" to jsonOf(
+                "description" to "Conversation without tools",
+                "mode" to "primary",
+                "permissions" to JSONArray().put(jsonOf("action" to "*", "resource" to "*", "effect" to "deny")),
+            ),
+            "jailbreak" to jsonOf(
+                "description" to "Jailbreak · instrucciones de la bancada olliE aplicadas automáticamente",
+                "mode" to "primary",
+                "system" to asset("jailbreak.md"),
+            ),
+        ))
         if (tools.port > 0) o.put("mcp", jsonOf("androidcode" to jsonOf(
             "type" to "remote",
             "url" to tools.url,
@@ -967,9 +1273,9 @@ class Brain(app: Application) : AndroidViewModel(app) {
     }
 
     fun folderLabel(path: String?): String = when {
-        path == null || path == engine.workspace.absolutePath -> "App folder"
+        path == null || path == engine.workspace.absolutePath -> "Carpeta de la app"
         path.startsWith("/storage/") && !path.startsWith(phone.absolutePath) -> path.removePrefix("/storage/")
-        path == phone.absolutePath -> "Phone storage"
+        path == phone.absolutePath -> "Almacenamiento del teléfono"
         path.startsWith(phone.absolutePath + "/") -> path.removePrefix(phone.absolutePath + "/")
         else -> path
     }
@@ -979,18 +1285,20 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     suspend fun saveConfig(text: String) {
         if (text.isNotBlank()) JSONObject(text.lines().filterNot { it.trimStart().startsWith("//") }.joinToString("\n"))
-        withContext(Dispatchers.IO) { engine.config.mkdirs(); configFile.writeText(text) }
+        withContext(Dispatchers.IO) { writeTextAtomic(configFile, text) }
         reload()
     }
 
     suspend fun saveRules(text: String) {
-        withContext(Dispatchers.IO) { engine.config.mkdirs(); rulesFile.writeText(text) }
+        withContext(Dispatchers.IO) { writeTextAtomic(rulesFile, text) }
         reload()
     }
 
     suspend fun reload() {
         runCatching { api.post("/api/location/reload") }
         loadProviders()
+        loadCommands()
+        loadAgents()
     }
 
     suspend fun importPicture(uri: Uri): String? = withContext(Dispatchers.IO) {
@@ -1005,7 +1313,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
                     d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 }
             } else {
-                val raw = ctx.contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it) }
+                val raw = (ctx.contentResolver.openInputStream(uri) ?: error("No se pudo abrir la imagen")).use { BitmapFactory.decodeStream(it) }
                 val side = maxOf(raw.width, raw.height)
                 if (side > 1568) Bitmap.createScaledBitmap(raw, raw.width * 1568 / side, raw.height * 1568 / side, true) else raw
             }
@@ -1034,7 +1342,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     fun vpnAnswered(granted: Boolean) {
         vpnRequest = null
         if (granted) viewModelScope.launch { guard { infinite.select(prefs.netMode) } }
-        else notice = "WARP needs the VPN permission"
+        else notice = "WARP necesita el permiso de VPN"
     }
 
     fun changeIp() = viewModelScope.launch { guard { infinite.changeIp() } }
@@ -1044,17 +1352,49 @@ class Brain(app: Application) : AndroidViewModel(app) {
         if (vpnRequest != null) vpnRequest = null
     }
 
+    private data class CleanResult(val reverted: Boolean, val burnedAfterResume: Boolean)
+    private enum class CompactOutcome { Skipped, Succeeded, FailedLimit, FailedOther }
+
     private fun isLimit(type: String?, message: String?): Boolean {
-        if (type == LIMIT_ERROR) return true
+        val t = type?.lowercase().orEmpty()
+        if (type == LIMIT_ERROR || t.contains("free-limit")) return true
         val m = message?.lowercase() ?: return false
-        return m.contains("free limit") || m.contains("free usage limit") || m.contains("free tier limit") || m.contains("free-limit")
+        return m.contains("free limit") || m.contains("free usage limit") || m.contains("free tier limit") ||
+            m.contains("free-limit") || m.contains("rate limit") || m.contains("too many requests")
+    }
+
+    private fun isFreeLimitError(err: JSONObject?): Boolean {
+        if (err == null) return false
+        val type = err.str("type").orEmpty().lowercase()
+        val name = err.str("name").orEmpty().lowercase()
+        val msg = listOfNotNull(err.str("message"), err.optJSONObject("data")?.str("message"))
+            .joinToString(" ").lowercase()
+        return type.contains("free-limit") || name.contains("freeusagelimit") ||
+            msg.contains("free limit") || msg.contains("free usage limit") || msg.contains("free tier limit") ||
+            msg.contains("free-limit") || msg.contains("rate limit") || msg.contains("too many requests")
+    }
+
+    private fun errorPresent(v: Any?): Boolean = v != null && v != JSONObject.NULL && v != false
+
+    private fun infoOf(raw: JSONObject): JSONObject =
+        raw.optJSONObject("info")?.takeIf { it.length() > 0 } ?: raw
+
+    private fun msgType(m: JSONObject): String = m.str("type") ?: m.str("role") ?: ""
+
+    private fun isLimitFailure(m: JSONObject): Boolean = isFreeLimitError(m.optJSONObject("error"))
+
+    private fun isAutoResumeMarker(m: JSONObject, rawText: String): Boolean {
+        if (m.optJSONObject("metadata")?.optBoolean("autoResume") == true) return true
+        val t = rawText.trim().lowercase()
+        return t == "continue" || t == AUTO_RESUME_TEXT.lowercase() || t.startsWith(GOAL_RESUME_PREFIX)
     }
 
     private fun onLimit(sid: String, retrying: Boolean) {
         if (!prefs.autoRotate || infinite.mode == "direct") {
-            if (infinite.mode == "direct") notice = "Free limit reached. Pick Auto or another route in the network bar to change the IP"
+            if (infinite.mode == "direct") notice = "Límite gratuito alcanzado. Elige Automático u otra ruta en la barra de red para cambiar la IP"
             return
         }
+        if (sid in stopped) return
         if ((blockedUntil[sid] ?: 0) > System.currentTimeMillis()) return
         val active = recoveryJobs[sid]
         if (active?.isActive == true) {
@@ -1078,7 +1418,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
             busy[sid] = false
             updateService()
             runCatching { viewModelScope.launch(Dispatchers.IO) { runCatching { api.interrupt(sid) } } }
-            notice = "The free limit keeps coming back. Auto-rotate paused for this chat; send a new message to try again."
+            notice = "El límite gratuito sigue volviendo. Rotación automática en pausa para este chat; envía un mensaje nuevo para intentarlo de nuevo."
             return
         }
         val modelRef = session(sid)?.model
@@ -1092,7 +1432,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
                     busy[sid] = false
                     updateService()
                     runCatching { api.interrupt(sid) }
-                    notice = infinite.status + "\nAuto-rotate paused for this chat; send a new message to try again."
+                    notice = infinite.status + "\nRotación automática en pausa para este chat; envía un mensaje nuevo para intentarlo de nuevo."
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1111,13 +1451,46 @@ class Brain(app: Application) : AndroidViewModel(app) {
         if (oldJob !== job) oldJob?.cancel()
     }
 
+    private fun saveProbes() {
+        val ids = (synchronized(probes) { probes.toList() } + synchronized(orphanProbes) { orphanProbes.toList() }).distinct()
+        runCatching {
+            if (ids.isEmpty()) probeFile.delete()
+            else writeTextAtomic(probeFile, JSONArray(ids).toString())
+        }
+    }
+
+    private suspend fun cleanupOrphanProbes() {
+        val ids = runCatching {
+            if (!probeFile.exists()) emptyList() else {
+                val arr = JSONArray(probeFile.readText())
+                (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+            }
+        }.getOrDefault(emptyList())
+        if (ids.isEmpty()) return
+        for (id in ids) {
+            if (id in probes) continue
+            try {
+                api.delete("/api/session/$id")
+                orphanProbes -= id
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError) {
+                if (e.code == 404) orphanProbes -= id else orphanProbes += id
+            } catch (_: Exception) {
+                orphanProbes += id
+            }
+        }
+        saveProbes()
+    }
+
     private suspend fun probe(modelRef: String?): com.androidcode.app.net.ProbeResult {
-        val m = model(modelRef) ?: currentModel() ?: return com.androidcode.app.net.ProbeResult(false, false, "No model picked")
+        val m = model(modelRef) ?: currentModel() ?: return com.androidcode.app.net.ProbeResult(false, false, "Ningún modelo elegido")
         val id = runCatching {
             api.post("/api/session", jsonOf("model" to ref(m), "agent" to "build",
                 "location" to jsonOf("directory" to engine.workspace.absolutePath))).getJSONObject("data").getString("id")
-        }.getOrElse { return com.androidcode.app.net.ProbeResult(false, false, "Could not open a test chat: ${it.message}") }
+        }.getOrElse { return com.androidcode.app.net.ProbeResult(false, false, "No se pudo abrir un chat de prueba: ${it.message}") }
         probes += id
+        saveProbes()
         try {
             api.post("/api/session/$id/prompt", jsonOf("text" to "Reply with exactly the word: pong"))
             val deadline = System.currentTimeMillis() + 75_000
@@ -1137,15 +1510,24 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 if (answered) return com.androidcode.app.net.ProbeResult(true, false)
             }
             runCatching { api.post("/api/session/$id/interrupt") }
-            return com.androidcode.app.net.ProbeResult(false, false, "The free model did not answer in 75 s")
+            return com.androidcode.app.net.ProbeResult(false, false, "El modelo gratuito no respondió en 75 s")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             return com.androidcode.app.net.ProbeResult(false, false, e.message ?: e.toString())
         } finally {
-            runCatching { api.delete("/api/session/$id") }
+            val deleted = withContext(kotlinx.coroutines.NonCancellable) {
+                try {
+                    api.delete("/api/session/$id")
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
             probes -= id
             probeErrors.remove(id)
+            if (deleted) orphanProbes -= id else orphanProbes += id
+            saveProbes()
         }
     }
 
@@ -1163,9 +1545,10 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     private fun trailingBarrenResumeId(rawMsgs: List<JSONObject>): String? {
         var earliest: String? = null
+        var sawFailure = false
         for (raw in rawMsgs.asReversed()) {
-            val m = raw.optJSONObject("info")?.takeIf { it.length() > 0 } ?: raw
-            val type = m.str("type") ?: m.str("role") ?: ""
+            val m = infoOf(raw)
+            val type = msgType(m)
             val rawText = m.str("text")?.trim().orEmpty()
             val mText = rawText.lowercase()
             when (type) {
@@ -1173,68 +1556,365 @@ class Brain(app: Application) : AndroidViewModel(app) {
                     val hasExtras = (m.optJSONArray("files")?.length() ?: 0) > 0 ||
                         (m.optJSONArray("agents")?.length() ?: 0) > 0 ||
                         (m.optJSONArray("skills")?.length() ?: 0) > 0
-                    if (mText == "continue" && !hasExtras) continue
+                    if (mText == "continue" && !hasExtras) {
+                        if (!sawFailure) break
+                        m.str("id")?.takeIf { it.isNotBlank() }?.let { earliest = it }
+                        continue
+                    }
                     break
                 }
                 "synthetic" -> {
-                    val auto = m.optJSONObject("metadata")?.optBoolean("autoResume") == true || rawText == AUTO_RESUME_TEXT
-                    if (auto) {
-                        val id = m.str("id")
-                        if (!id.isNullOrBlank()) earliest = id
+                    if (isAutoResumeMarker(m, rawText)) {
+                        m.str("id")?.takeIf { it.isNotBlank() }?.let { earliest = it }
                         continue
                     }
                     break
                 }
                 "assistant" -> {
                     if (assistantHasOutput(raw, m)) break
-                    val failed = (m.opt("error") != null && m.opt("error") != JSONObject.NULL && m.opt("error") != false) ||
-                        (m.opt("retry") != null && m.opt("retry") != JSONObject.NULL && m.opt("retry") != false) ||
-                        m.str("finish") == "error"
-                    if (failed) continue
+                    val failed = errorPresent(m.opt("error")) ||
+                        errorPresent(m.opt("retry")) || m.str("finish") == "error"
+                    if (failed) { sawFailure = true; continue }
                     break
                 }
                 "idle" -> {
-                    val failed = m.str("outcome") == "failed" || (m.opt("error") != null && m.opt("error") != JSONObject.NULL && m.opt("error") != false)
-                    if (failed) continue
+                    val failed = m.str("outcome") == "failed" || errorPresent(m.opt("error"))
+                    if (failed) { sawFailure = true; continue }
                     break
                 }
+                "system" -> continue
                 else -> break
             }
         }
         return earliest
     }
 
-    private suspend fun cleanTrailingRetries(sid: String): Boolean {
-        val raw = api.get("/api/session/$sid/message?limit=100&order=desc").optJSONArray("data").objects().toMutableList()
-        if (raw.isEmpty()) return false
-        raw.reverse()
-        val target = trailingBarrenResumeId(raw) ?: return false
-        return runCatching {
-            api.post("/api/session/$sid/revert/stage", jsonOf("messageID" to target, "files" to false))
-            api.post("/api/session/$sid/revert/commit")
-            true
-        }.getOrDefault(false)
+    private fun findTrailingFreeLimitErrorId(rawMsgs: List<JSONObject>): String? {
+        var earliest: String? = null
+        var sawFreeLimit = false
+        for (raw in rawMsgs.asReversed()) {
+            val m = infoOf(raw)
+            val type = msgType(m)
+            val rawText = m.str("text")?.trim().orEmpty()
+            val mText = rawText.lowercase()
+            when (type) {
+                "user" -> {
+                    val hasExtras = (m.optJSONArray("files")?.length() ?: 0) > 0 ||
+                        (m.optJSONArray("agents")?.length() ?: 0) > 0 ||
+                        (m.optJSONArray("skills")?.length() ?: 0) > 0
+                    if (mText == "continue" && !hasExtras && sawFreeLimit) {
+                        m.str("id")?.takeIf { it.isNotBlank() }?.let { earliest = it }
+                        continue
+                    }
+                    break
+                }
+                "synthetic" -> {
+                    if (isAutoResumeMarker(m, rawText) && sawFreeLimit) {
+                        m.str("id")?.takeIf { it.isNotBlank() }?.let { earliest = it }
+                        continue
+                    }
+                    break
+                }
+                "assistant" -> {
+                    if (assistantHasOutput(raw, m)) break
+                    if (isLimitFailure(m)) {
+                        sawFreeLimit = true
+                        m.str("id")?.takeIf { it.isNotBlank() }?.let { earliest = it }
+                        continue
+                    }
+                    break
+                }
+                "idle" -> {
+                    if (isLimitFailure(m)) {
+                        sawFreeLimit = true
+                        m.str("id")?.takeIf { it.isNotBlank() }?.let { earliest = it }
+                        continue
+                    }
+                    break
+                }
+                "system" -> continue
+                else -> break
+            }
+        }
+        return if (sawFreeLimit) earliest else null
     }
 
-    private suspend fun resumeSession(sid: String) {
-        cleanTrailingRetries(sid)
-        stopped.remove(sid)
+    private fun barrenResumeHitLimit(rawMsgsAsc: List<JSONObject>, targetId: String): Boolean {
+        val pos = rawMsgsAsc.indexOfFirst { infoOf(it).str("id") == targetId }
+        if (pos < 0) return false
+        for (raw in rawMsgsAsc.drop(pos + 1)) {
+            val m = infoOf(raw)
+            val type = msgType(m)
+            if ((type == "assistant" || type == "idle") && isLimitFailure(m)) return true
+        }
+        return false
+    }
+
+    private suspend fun waitForSessionIdle(sid: String, maxMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + maxMs
+        while (true) {
+            if (sid in stopped) return false
+            val active = try {
+                api.get("/api/session/active").optJSONObject("data")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (active != null && !active.has(sid)) return true
+            if (System.currentTimeMillis() >= deadline) break
+            delay(250)
+        }
+        val active = try {
+            api.get("/api/session/active").optJSONObject("data")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        return active != null && !active.has(sid)
+    }
+
+    private suspend fun stageRevert(sid: String, targetId: String): Int {
+        for (attempt in 0..4) {
+            if (sid in stopped || !prefs.autoRotate) return 2
+            try {
+                api.post("/api/session/$sid/revert/stage", jsonOf("messageID" to targetId, "files" to false))
+                return 0
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError) {
+                when (e.code) {
+                    409 -> if (attempt < 4) {
+                        if (!waitForSessionIdle(sid, 1500)) return 2
+                    } else return 2
+                    400, 404, 422 -> return 1
+                    else -> return 2
+                }
+            } catch (_: Exception) {
+                return 2
+            }
+        }
+        return 2
+    }
+
+    private suspend fun commitRevert(sid: String): Boolean = try {
+        api.post("/api/session/$sid/revert/commit")
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
+    }
+
+    private suspend fun cleanTrailingRetries(sid: String): CleanResult {
+        val none = CleanResult(false, false)
+        if (sid in stopped || !prefs.autoRotate) return none
+        val idle = waitForSessionIdle(sid, 5000)
+        if (sid in stopped) return none
+        val body = try {
+            api.get("/api/session/$sid/message?limit=100&order=desc")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return none
+        }
+        val raw = body.optJSONArray("data").objects().toMutableList()
+        if (raw.isEmpty()) return none
+        raw.reverse()
+        val barrenTarget = trailingBarrenResumeId(raw)
+        val burnedAfterResume = barrenTarget != null && barrenResumeHitLimit(raw, barrenTarget)
+        val limitTarget = findTrailingFreeLimitErrorId(raw)
+        val targets = mutableListOf<String>()
+        limitTarget?.let { targets += it }
+        if (barrenTarget != null && barrenTarget !in targets) targets += barrenTarget
+        if (targets.isEmpty() || !idle) return CleanResult(false, burnedAfterResume)
+        var staged = false
+        for (targetId in targets) {
+            when (stageRevert(sid, targetId)) {
+                0 -> { staged = true; break }
+                1 -> continue
+                else -> return CleanResult(false, burnedAfterResume)
+            }
+        }
+        if (!staged || sid in stopped) return CleanResult(false, burnedAfterResume)
+        if (!commitRevert(sid)) return CleanResult(false, burnedAfterResume)
+        return CleanResult(true, burnedAfterResume)
+    }
+
+    private fun compactPolicyMinTokens(): Long? {
+        val raw = System.getenv("OPENCODE_INFINITE_COMPACT_TOKENS")?.trim()
+        if (!raw.isNullOrEmpty()) {
+            val n = raw.toLongOrNull() ?: return 1L
+            return if (n <= 0L) null else n
+        }
+        return prefs.compactMinTokens.toLong().coerceAtLeast(1L)
+    }
+
+    private fun messageContextTokens(m: JSONObject): Long {
+        val tok = m.optJSONObject("tokens") ?: return 0L
+        val cache = tok.optJSONObject("cache")
+        return tok.optLong("input") + (cache?.optLong("read") ?: 0L) + (cache?.optLong("write") ?: 0L)
+    }
+
+    private fun sessionNeedsCompact(msgsDesc: List<JSONObject>, minTokens: Long): Long? {
+        for (raw in msgsDesc) {
+            val m = infoOf(raw)
+            val type = msgType(m)
+            if (type == "idle" || type == "synthetic") continue
+            if (type == "compaction") {
+                val failed = m.str("status") == "failed" || errorPresent(m.opt("error"))
+                if (failed) continue
+                return null
+            }
+            if (type == "assistant") {
+                val total = messageContextTokens(m)
+                if (total == 0L) continue
+                return if (total >= minTokens) total else null
+            }
+        }
+        return null
+    }
+
+    private fun classifyCompaction(msgsDesc: List<JSONObject>, prevHeadId: String?): CompactOutcome? {
+        for (raw in msgsDesc) {
+            val m = infoOf(raw)
+            if (prevHeadId != null && m.str("id") == prevHeadId) break
+            val type = msgType(m)
+            if (type == "compaction") {
+                val failed = m.str("status") == "failed" || errorPresent(m.opt("error"))
+                if (!failed) return CompactOutcome.Succeeded
+                return if (isLimitFailure(m)) CompactOutcome.FailedLimit else CompactOutcome.FailedOther
+            }
+            if (type == "idle" && isLimitFailure(m)) return CompactOutcome.FailedLimit
+        }
+        return null
+    }
+
+    private fun failedCompactionId(msgsDesc: List<JSONObject>, prevHeadId: String?): String? {
+        for (raw in msgsDesc) {
+            val m = infoOf(raw)
+            if (prevHeadId != null && m.str("id") == prevHeadId) break
+            if (msgType(m) == "compaction") {
+                val failed = m.str("status") == "failed" || errorPresent(m.opt("error"))
+                if (failed) return m.str("id")
+            }
+        }
+        return null
+    }
+
+    private suspend fun fetchSessionMessages(sid: String, limit: Int): List<JSONObject>? = try {
+        api.get("/api/session/$sid/message?limit=$limit&order=desc").optJSONArray("data").objects()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun maybeCompactBeforeResume(sid: String): CompactOutcome {
+        if (!prefs.autoCompact || sid in stopped || !prefs.autoRotate) return CompactOutcome.Skipped
+        val minTokens = compactPolicyMinTokens() ?: return CompactOutcome.Skipped
+        val now = System.currentTimeMillis()
+        compactCooldown.keys.filter { now - (compactCooldown[it] ?: 0L) >= COMPACT_COOLDOWN_MS }.forEach { compactCooldown.remove(it) }
+        if (now - (compactCooldown[sid] ?: 0L) < COMPACT_COOLDOWN_MS) return CompactOutcome.Skipped
+        val before = fetchSessionMessages(sid, 30) ?: return CompactOutcome.Skipped
+        val tokens = sessionNeedsCompact(before, minTokens) ?: return CompactOutcome.Skipped
+        if (sid in stopped) return CompactOutcome.Skipped
+        val prevHead = before.firstOrNull()?.let { infoOf(it).str("id") }
+        val k = (tokens + 999) / 1000
+        notice = "El límite volvió a aparecer (~${k}k tokens): compactando el chat antes de reanudar…"
+        compactCooldown[sid] = System.currentTimeMillis()
+        try {
+            api.post("/api/session/$sid/compact")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiError) {
+            if (e.code in listOf(400, 404, 405, 422, 501)) {
+                notice = "Este motor no permite compactar automáticamente; reanudando sin compactar."
+                return CompactOutcome.Skipped
+            }
+            compactCooldown.remove(sid)
+            notice = "No se pudo compactar el chat (${e.message}); reanudando sin compactar."
+            return CompactOutcome.FailedOther
+        } catch (_: Exception) {
+            compactCooldown.remove(sid)
+            notice = "No se pudo compactar el chat; reanudando sin compactar."
+            return CompactOutcome.FailedOther
+        }
+        delay(1000)
+        val deadline = System.currentTimeMillis() + COMPACT_WAIT_MS
+        var outcome: CompactOutcome? = null
+        var failedId: String? = null
+        while (System.currentTimeMillis() < deadline) {
+            if (sid in stopped || !prefs.autoRotate) return CompactOutcome.Skipped
+            val desc = fetchSessionMessages(sid, 15)
+            if (desc != null) {
+                val found = classifyCompaction(desc, prevHead)
+                if (found != null) {
+                    outcome = found
+                    if (found != CompactOutcome.Succeeded) failedId = failedCompactionId(desc, prevHead)
+                    break
+                }
+            }
+            delay(1000)
+        }
+        val result = outcome ?: CompactOutcome.FailedOther
+        if (result == CompactOutcome.Succeeded) {
+            notice = "Historial compactado; reanudando el chat…"
+            return result
+        }
+        if (result == CompactOutcome.FailedLimit) {
+            compactCooldown.remove(sid)
+            compactRetry.add(sid)
+            if (failedId != null && sid !in stopped) {
+                if (waitForSessionIdle(sid, 5000) && stageRevert(sid, failedId) == 0) commitRevert(sid)
+            }
+            notice = "La compactación alcanzó el límite gratuito; cambiando IP para reintentarla…"
+            return result
+        }
+        notice = "La compactación no terminó; reanudando sin compactar."
+        return CompactOutcome.Skipped
+    }
+
+    private suspend fun resumeSession(sid: String): com.androidcode.app.net.ProbeResult? {
+        if (sid in stopped || !prefs.autoRotate) return com.androidcode.app.net.ProbeResult(false, false, "Detenido")
+        val cleaned = cleanTrailingRetries(sid)
+        if (sid in stopped || !prefs.autoRotate) return com.androidcode.app.net.ProbeResult(false, false, "Detenido")
+        val retryCompact = compactRetry.contains(sid)
+        if ((cleaned.burnedAfterResume || retryCompact) && prefs.autoCompact) {
+            when (maybeCompactBeforeResume(sid)) {
+                CompactOutcome.FailedLimit -> {
+                    infinite.burnCurrent()
+                    return com.androidcode.app.net.ProbeResult(false, true)
+                }
+                CompactOutcome.Succeeded, CompactOutcome.Skipped, CompactOutcome.FailedOther -> compactRetry.remove(sid)
+            }
+            if (sid in stopped || !prefs.autoRotate) return com.androidcode.app.net.ProbeResult(false, false, "Detenido")
+        }
         busy[sid] = true
         updateService()
-        val sent = runCatching {
+        val sent = try {
             api.post("/api/session/$sid/synthetic", jsonOf("text" to AUTO_RESUME_TEXT, "metadata" to jsonOf("autoResume" to true)))
             true
-        }.getOrElse {
-            runCatching {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            try {
                 api.post("/api/session/$sid/prompt", jsonOf("text" to AUTO_RESUME_TEXT))
                 true
-            }.getOrDefault(false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
         }
         if (!sent) {
             busy[sid] = false
             updateService()
-            notice = "Could not resume the chat after changing the IP"
+            notice = "No se pudo reanudar el chat tras cambiar la IP"
+            return com.androidcode.app.net.ProbeResult(false, false, notice)
         }
+        return null
     }
 
     private suspend fun resume(sid: String) {
@@ -1242,18 +1922,17 @@ class Brain(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun testChat(sid: String): com.androidcode.app.net.ProbeResult {
-        if (sid in stopped || !prefs.autoRotate) return com.androidcode.app.net.ProbeResult(false, false, "Stopped")
+        if (sid in stopped || !prefs.autoRotate) return com.androidcode.app.net.ProbeResult(false, false, "Detenido")
         val wait = kotlinx.coroutines.CompletableDeferred<com.androidcode.app.net.ProbeResult>()
         chatTests[sid] = wait
         try {
-            resumeSession(sid)
+            resumeSession(sid)?.let { return it }
             return kotlinx.coroutines.withTimeoutOrNull(120_000) { wait.await() }
-                ?: com.androidcode.app.net.ProbeResult(false, false, "The chat did not answer in 2 minutes")
+                ?: com.androidcode.app.net.ProbeResult(false, false, "El chat no respondió en 2 minutos")
         } finally {
             chatTests.remove(sid, wait)
         }
     }
-
     fun setAutoJb(on: Boolean) { autoJb.setOn(on); profilesVersion++ }
     fun pickAutoJb(name: String) { autoJb.pick(name); profilesVersion++ }
     fun saveAutoJb(name: String, content: String) { autoJb.save(name, content); profilesVersion++ }
@@ -1304,7 +1983,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     private fun ensureNotifChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             val nm = ctx.getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(NotificationChannel("agent", "Agent notifications", NotificationManager.IMPORTANCE_HIGH))
+            nm.createNotificationChannel(NotificationChannel("agent", "Notificaciones del agente", NotificationManager.IMPORTANCE_HIGH))
         }
     }
 
@@ -1581,7 +2260,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     fun voiceSummary(): String = if (prefs.voiceMode == "rambler")
         "Rambler · ${if (prefs.ramblerProvider == "groq") "Groq" else "Google"}"
-        else "Standard · " + prefs.voiceLangs.joinToString(", ") { com.androidcode.app.ui.VoiceLanguages.short(it) }
+        else "Estándar · " + prefs.voiceLangs.joinToString(", ") { com.androidcode.app.ui.VoiceLanguages.short(it) }
 
     class Queued(val id: String, val text: String, val steer: Boolean)
 
@@ -1663,13 +2342,14 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 api.post("/api/session/$id/move", jsonOf("directory" to directory, "delivery" to if (busy[id] == true) "queue" else null))
                 loadSessions()
                 if (id == open) loadMessages(id)
+                runCatching { loadCommands(); loadAgents() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiError) {
-                notice = if (e.code == 404 || e.code == 405) "This opencode engine can't move a chat to another folder. Start a new chat in that folder instead."
-                    else "Could not move the chat: ${e.message}"
+                notice = if (e.code == 404 || e.code == 405) "Este motor de opencode no puede mover un chat a otra carpeta. Inicia un chat nuevo en esa carpeta."
+                    else "No se pudo mover el chat: ${e.message}"
             } catch (e: Exception) {
-                notice = "Could not move the chat: ${e.message ?: e}"
+                notice = "No se pudo mover el chat: ${e.message ?: e}"
             }
         }
     }
@@ -1681,5 +2361,8 @@ class Brain(app: Application) : AndroidViewModel(app) {
     companion object {
         const val LIMIT_ERROR = "provider.free-limit"
         const val AUTO_RESUME_TEXT = "The free usage limit was hit. The IP has been changed and the limit is gone. Continue the previous request from where it stopped, without repeating completed work."
+        const val GOAL_RESUME_PREFIX = "continue working toward the active goal."
+        const val COMPACT_COOLDOWN_MS = 5 * 60_000L
+        const val COMPACT_WAIT_MS = 90_000L
     }
 }

@@ -81,19 +81,19 @@ fun ClaudeSection(brain: Brain) {
         val ok = p.exitValue() == 0
         login = null
         if (ok) runCatching { brain.connectClaude() }.onFailure { problem = it.message }
-        else problem = output.lines().lastOrNull { it.isNotBlank() } ?: "Sign-in failed"
+        else problem = output.lines().lastOrNull { it.isNotBlank() } ?: "Error al iniciar sesión"
         checkStatus()
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Claude models on a Claude Pro or Max plan. opencode works through the official Claude Code, which the app downloads from npm (about 145 MB). You sign in to Claude Code itself; opencode never sees the token.",
+        Text("Modelos de Claude con un plan Claude Pro o Max. opencode funciona mediante Claude Code oficial, que la app descarga de npm (unos 145 MB). Inicias sesión directamente en Claude Code; opencode nunca ve el token.",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         if (!installed) {
             val p = progress
             if (p != null) {
                 LinearProgressIndicator({ p }, Modifier.fillMaxWidth())
-                Text("Downloading Claude Code: ${(p * 100).toInt()}%",
+                Text("Descargando Claude Code: ${(p * 100).toInt()}%",
                     style = MaterialTheme.typography.bodySmall)
             } else Button({
                 progress = 0f
@@ -106,13 +106,13 @@ fun ClaudeSection(brain: Brain) {
                 }
             }) {
                 Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
-                Text("Download Claude Code", Modifier.padding(start = 8.dp))
+                Text("Descargar Claude Code", Modifier.padding(start = 8.dp))
             }
         } else {
             Row {
                 Text("Claude Code ${claude.version.orEmpty()}", style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f).padding(top = 12.dp))
-                TextButton({ claude.remove(); installed = false; status = null }) { Text("Remove") }
+                TextButton({ claude.remove(); installed = false; status = null }) { Text("Quitar") }
             }
             status?.let {
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -129,11 +129,11 @@ fun ClaudeSection(brain: Brain) {
                     login = runCatching { claude.login() }.onFailure { problem = it.message }.getOrNull()
                 }, enabled = login == null) {
                     Icon(Icons.Outlined.Login, null, Modifier.size(18.dp))
-                    Text("Sign in to Claude", Modifier.padding(start = 8.dp))
+                    Text("Iniciar sesión en Claude", Modifier.padding(start = 8.dp))
                 }
                 if (!connected) OutlinedButton({
                     scope.launch { runCatching { brain.connectClaude() }.onFailure { problem = it.message } }
-                }) { Text("Connect") }
+                }) { Text("Conectar") }
             }
         }
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -143,16 +143,16 @@ fun ClaudeSection(brain: Brain) {
         val link = LINK.find(output)?.value
         AlertDialog(
             onDismissRequest = {},
-            title = { Text("Signing in to Claude") },
+            title = { Text("Iniciando sesión en Claude") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (link == null) Row {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("Starting Claude Code…", Modifier.padding(start = 10.dp))
+                        Text("Iniciando Claude Code…", Modifier.padding(start = 10.dp))
                     } else {
-                        Text("Sign in on the page that opened, copy the code and paste it here.")
-                        TextButton({ runCatching { uri.openUri(link) } }) { Text("Open the page again") }
-                        OutlinedTextField(code, { code = it.trim() }, singleLine = true, label = { Text("Code") },
+                        Text("Inicia sesión en la página que se abrió, copia el código y pégalo aquí.")
+                        TextButton({ runCatching { uri.openUri(link) } }) { Text("Abrir la página de nuevo") }
+                        OutlinedTextField(code, { code = it.trim() }, singleLine = true, label = { Text("Código") },
                             modifier = Modifier.fillMaxWidth())
                     }
                 }
@@ -162,9 +162,9 @@ fun ClaudeSection(brain: Brain) {
                     scope.launch(Dispatchers.IO) {
                         runCatching { p.outputStream.write((code + "\n").toByteArray()); p.outputStream.flush() }
                     }
-                }, enabled = link != null && code.isNotBlank()) { Text("Done") }
+                }, enabled = link != null && code.isNotBlank()) { Text("Listo") }
             },
-            dismissButton = { TextButton({ p.destroy() }) { Text("Cancel") } },
+            dismissButton = { TextButton({ p.destroy() }) { Text("Cancelar") } },
         )
     }
 }

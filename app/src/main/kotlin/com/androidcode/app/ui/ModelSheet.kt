@@ -60,7 +60,7 @@ fun ModelSheet(brain: Brain, close: () -> Unit) {
         Column(Modifier.fillMaxHeight(0.92f)) {
             OutlinedTextField(
                 query, { query = it },
-                placeholder = { Text("Search models") },
+                placeholder = { Text("Buscar modelos") },
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
                 singleLine = true,
                 shape = RoundedCornerShape(28.dp),
@@ -71,19 +71,19 @@ fun ModelSheet(brain: Brain, close: () -> Unit) {
                 brain.providerName(m.provider).lowercase().contains(q)
             LazyColumn(Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)) {
                 if (providers.isEmpty()) item {
-                    Text("opencode has found no models yet.",
+                    Text("opencode aún no ha encontrado modelos.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
                 }
                 if (q.isEmpty()) {
                     val favourites = brain.prefs.favourites.mapNotNull { brain.model(it) }
                     if (favourites.isNotEmpty()) {
-                        item { Header("Favourites") }
+                        item { Header("Favoritos") }
                         items(favourites, key = { "f:" + it.ref }) { ModelRow(brain, it, current, close) }
                     }
                     val recent = brain.prefs.recent.mapNotNull { brain.model(it) }
                         .filter { m -> m.ref !in brain.prefs.favourites }.take(4)
                     if (recent.isNotEmpty()) {
-                        item { Header("Recent") }
+                        item { Header("Recientes") }
                         items(recent, key = { "r:" + it.ref }) { ModelRow(brain, it, current, close) }
                     }
                 }
@@ -96,7 +96,7 @@ fun ModelSheet(brain: Brain, close: () -> Unit) {
             }
             TextButton({ close(); brain.screens.add("providers") }, Modifier.padding(start = 12.dp, bottom = 8.dp)) {
                 Icon(Icons.Outlined.Hub, null, Modifier.size(18.dp))
-                Text("Providers", Modifier.padding(start = 8.dp))
+                Text("Proveedores", Modifier.padding(start = 8.dp))
             }
         }
     }
@@ -124,7 +124,7 @@ private fun ModelRow(brain: Brain, m: Model, current: Model?, close: () -> Unit)
             val bits = listOfNotNull(
                 contextLabel(m.context),
                 if (m.costIn != null && m.costOut != null) {
-                    if (m.costIn == 0.0 && m.costOut == 0.0) "free" else "${price(m.costIn)} / ${price(m.costOut)}"
+                    if (m.costIn == 0.0 && m.costOut == 0.0) "gratis" else "${price(m.costIn)} / ${price(m.costOut)}"
                 } else null,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -138,7 +138,7 @@ private fun ModelRow(brain: Brain, m: Model, current: Model?, close: () -> Unit)
         }
         val fav = m.ref in brain.prefs.favourites
         IconButton({ brain.favourite(m) }) {
-            Icon(if (fav) Icons.Outlined.Star else Icons.Outlined.StarOutline, "Favourite",
+            Icon(if (fav) Icons.Outlined.Star else Icons.Outlined.StarOutline, "Favorito",
                 tint = if (fav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
         }
     }

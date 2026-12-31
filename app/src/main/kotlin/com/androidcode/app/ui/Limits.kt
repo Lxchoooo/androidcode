@@ -47,12 +47,12 @@ import java.util.Date
 private fun resets(at: Long?): String? {
     if (at == null || at <= 0) return null
     val left = at - System.currentTimeMillis()
-    if (left <= 0) return "has reset"
+    if (left <= 0) return "ya se restableció"
     val min = left / 60_000
     return when {
-        min < 60 -> "resets in $min min"
-        min < 24 * 60 -> "resets in ${min / 60} h ${min % 60} min"
-        else -> "resets " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(at))
+        min < 60 -> "se restablece en $min min"
+        min < 24 * 60 -> "se restablece en ${min / 60} h ${min % 60} min"
+        else -> "se restablece " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(at))
     }
 }
 
@@ -74,7 +74,7 @@ private fun Meter(title: String, percent: Double?, reset: Long?, limited: Boolea
         }
         LinearProgressIndicator({ (p / 100).toFloat() }, Modifier.fillMaxWidth().height(8.dp), color = colour,
             trackColor = MaterialTheme.colorScheme.surfaceContainerHighest, drawStopIndicator = {})
-        val note = listOfNotNull(if (limited) "limit reached" else null, resets(reset)).joinToString(" · ")
+        val note = listOfNotNull(if (limited) "límite alcanzado" else null, resets(reset)).joinToString(" · ")
         if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -114,19 +114,19 @@ fun LimitsScreen(brain: Brain, back: () -> Unit) {
         loading = false
     }
 
-    Page("Limits", back, actions = {
+    Page("Límites", back, actions = {
         if (loading) CircularProgressIndicator(Modifier.padding(12.dp).size(22.dp), strokeWidth = 2.dp)
-        else IconButton({ round++ }) { Icon(Icons.Outlined.Refresh, "Refresh") }
+        else IconButton({ round++ }) { Icon(Icons.Outlined.Refresh, "Actualizar") }
     }) { mod ->
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             if (!hasClaude && !hasOpencode) Text(
-                "Limits are shown for a Claude plan and for OpenCode Go or Zen. Connect them in Providers.",
+                "Los límites se muestran para un plan de Claude y para OpenCode Go o Zen. Conéctalos en Proveedores.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
 
             if (hasClaude) Card("Claude") {
                 val r = claude
                 when {
-                    r == null -> Text("Asking Claude Code…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    r == null -> Text("Consultando Claude Code…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     r.isFailure -> Text(r.exceptionOrNull()?.message ?: "?", color = MaterialTheme.colorScheme.error)
                     else -> ClaudeLimits(r.getOrNull())
                 }
@@ -135,12 +135,12 @@ fun LimitsScreen(brain: Brain, back: () -> Unit) {
             if (hasOpencode) Card("OpenCode") {
                 val r = opencode
                 when {
-                    r == null -> Text("Asking opencode…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    r == null -> Text("Consultando opencode…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     r.isFailure -> Text(r.exceptionOrNull()?.message ?: "?", color = MaterialTheme.colorScheme.error)
                     r.getOrNull() == null -> {
-                        Text("opencode shows the Go allowance and Zen budgets only when signed in with an OpenCode account; a key alone doesn't show them.",
+                        Text("opencode solo muestra el cupo de Go y los presupuestos de Zen cuando inicias sesión con una cuenta de OpenCode; con una clave no aparecen.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton({ brain.screens.add("provider:$ZEN") }) { Text("Sign in to OpenCode") }
+                        TextButton({ brain.screens.add("provider:$ZEN") }) { Text("Iniciar sesión en OpenCode") }
                     }
                     else -> OpencodeLimits(r.getOrNull()!!) { uri.openUri(it) }
                 }
@@ -154,7 +154,7 @@ fun LimitsScreen(brain: Brain, back: () -> Unit) {
 private fun ClaudeLimits(u: JSONObject?) {
     val limits = u?.optJSONObject("rate_limits")
     if (u == null || limits == null) {
-        Text("Claude Code returned no limits. Only a Claude plan (Pro, Max, Team) has them, not an API key.",
+        Text("Claude Code no devolvió límites. Solo un plan de Claude (Pro, Max, Team) los tiene, no una clave de API.",
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
@@ -167,19 +167,19 @@ private fun ClaudeLimits(u: JSONObject?) {
             val w = limits.optJSONObject(key) ?: return
             add(Triple(title, if (w.isNull("utilization")) null else w.optDouble("utilization"), iso(w.str("resets_at"))))
         }
-        window("five_hour", "Session (5 hours)")
-        window("seven_day", "Week, all models")
-        window("seven_day_opus", "Week, Opus")
-        window("seven_day_sonnet", "Week, Sonnet")
+        window("five_hour", "Sesión (5 horas)")
+        window("seven_day", "Semana, todos los modelos")
+        window("seven_day_opus", "Semana, Opus")
+        window("seven_day_sonnet", "Semana, Sonnet")
         for (m in limits.optJSONArray("model_scoped").objects()) add(Triple(
-            "Week, " + (m.str("display_name") ?: "?"),
+            "Semana, " + (m.str("display_name") ?: "?"),
             if (m.isNull("utilization")) null else m.optDouble("utilization"), iso(m.str("resets_at"))))
     }
     for ((t, p, r) in rows) Meter(t, p, r)
     limits.optJSONObject("extra_usage")?.takeIf { it.optBoolean("is_enabled") }?.let { e ->
         val used = if (e.isNull("used_credits")) null else e.optDouble("used_credits")
         val limit = if (e.isNull("monthly_limit")) null else e.optDouble("monthly_limit")
-        Meter("Extra usage" + if (used != null && limit != null) " (${money(used / 100)} / ${money(limit / 100)})" else "",
+        Meter("Uso extra" + if (used != null && limit != null) " (${money(used / 100)} / ${money(limit / 100)})" else "",
             if (e.isNull("utilization")) null else e.optDouble("utilization"), null)
     }
 }
@@ -187,31 +187,31 @@ private fun ClaudeLimits(u: JSONObject?) {
 @Composable
 private fun OpencodeLimits(info: JSONObject, open: (String) -> Unit) {
     info.optJSONObject("workspace")?.str("name")?.let {
-        Text("Workspace: " + it, style = MaterialTheme.typography.bodyMedium,
+        Text("Espacio de trabajo: " + it, style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     info.optJSONObject("go")?.let { go ->
         Text("Go", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(top = 8.dp))
-        for ((key, title) in listOf("rolling" to "Rolling window", "weekly" to "Week",
-            "monthly" to "Month")) {
+        for ((key, title) in listOf("rolling" to "Ventana móvil", "weekly" to "Semana",
+            "monthly" to "Mes")) {
             val m = go.optJSONObject(key) ?: continue
             Meter(title, m.optDouble("percent"), m.optLong("resetsAt"), m.optBoolean("limited"))
         }
     }
     val budgets = info.optJSONArray("budgets").objects()
     if (budgets.isNotEmpty()) {
-        Text("Budgets", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+        Text("Presupuestos", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(top = 8.dp))
         for (b in budgets) {
             val limit = b.optDouble("limit")
             val spent = b.optDouble("spent")
-            val what = if (b.str("coverage") == "all") "every model"
+            val what = if (b.str("coverage") == "all") "todos los modelos"
                 else b.optJSONArray("models").objects().mapNotNull { it.str("name") }.take(3).joinToString(", ")
             Meter("${money(spent)} / ${money(limit)} · $what", if (limit > 0) spent / limit * 100 else null, b.optLong("resetsAt"))
         }
     }
     info.optJSONObject("workspace")?.str("usageURL")?.let { u ->
-        TextButton({ open(u) }) { Text("Details in the OpenCode console") }
+        TextButton({ open(u) }) { Text("Detalles en la consola de OpenCode") }
     }
 }

@@ -71,7 +71,7 @@ fun FolderDialog(brain: Brain, close: () -> Unit) {
                 }
                 path = got
                 choice = "own"
-            } else brain.notice = "This location has no real folder path. Pick a folder on the phone storage or SD card"
+            } else brain.notice = "Esta ubicación no tiene una ruta de carpeta real. Elige una carpeta del almacenamiento del teléfono o de la tarjeta SD"
         }
     }
     fun askFiles() {
@@ -82,30 +82,30 @@ fun FolderDialog(brain: Brain, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
         icon = { Icon(Icons.Outlined.Folder, null) },
-        title = { Text("Where the agent works") },
+        title = { Text("Dónde trabaja el agente") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(if (brain.open != null) "In this folder the model reads, creates and changes files and runs commands. This chat moves to the folder you pick, and new chats use it too."
-                    else "In this folder the model reads, creates and changes files and runs commands. For new chats.",
+                Text(if (brain.open != null) "En esta carpeta el modelo lee, crea y modifica archivos y ejecuta comandos. Este chat se moverá a la carpeta que elijas y los chats nuevos también la usarán."
+                    else "En esta carpeta el modelo lee, crea y modifica archivos y ejecuta comandos. Para los chats nuevos.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 for ((v, label) in listOf(
-                    "app" to "App folder (reachable only through adb)",
-                    "phone" to "The whole phone storage",
-                    "own" to "A folder of your own",
+                    "app" to "Carpeta de la app (solo accesible mediante ADB)",
+                    "phone" to "Todo el almacenamiento del teléfono",
+                    "own" to "Una carpeta propia",
                 )) Row(Modifier.fillMaxWidth().clickable { choice = v }, verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(choice == v, { choice = v })
                     Text(label)
                 }
                 TextButton({ tree.launch(null) }) {
                     Icon(Icons.Outlined.Folder, null, Modifier.size(18.dp))
-                    Text("Pick a folder in Files", modifier = Modifier.padding(start = 8.dp))
+                    Text("Elegir una carpeta en Archivos", modifier = Modifier.padding(start = 8.dp))
                 }
                 if (choice == "own") OutlinedTextField(path, { path = it.trim() }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (choice != "app" && !brain.filesGranted && !brain.rootShellActive) {
-                    Text("This needs the “Access all files” permission.",
+                    Text("Esto necesita el permiso «Acceso a todos los archivos».",
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 6.dp))
-                    TextButton(::askFiles) { Text("Allow") }
+                    TextButton(::askFiles) { Text("Permitir") }
                 }
             }
         },
@@ -115,9 +115,10 @@ fun FolderDialog(brain: Brain, close: () -> Unit) {
                 brain.update { it.copy(folder = folder) }
                 if (folder.isNotEmpty() && !brain.filesGranted) askFiles()
                 brain.open?.let { brain.moveSession(it, brain.folder().absolutePath) }
+                brain.reloadMeta()
                 close()
-            }) { Text("Done") }
+            }) { Text("Listo") }
         },
-        dismissButton = { TextButton(close) { Text("Cancel") } },
+        dismissButton = { TextButton(close) { Text("Cancelar") } },
     )
 }

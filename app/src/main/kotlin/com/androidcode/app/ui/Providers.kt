@@ -79,7 +79,7 @@ fun Page(title: String, back: () -> Unit, actions: @Composable () -> Unit = {}, 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text(title) },
-            navigationIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") } },
+            navigationIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Atrás") } },
             actions = { actions() },
         )
         content(Modifier.weight(1f).fillMaxWidth())
@@ -97,9 +97,9 @@ const val ZEN = "opencode"
 const val CLAUDE = "claude-agent"
 
 private fun blurb(id: String) = when (id) {
-    GO -> "opencode's subscription: Kimi, GLM, DeepSeek, Qwen, MiniMax and other open models for a flat price."
-    CLAUDE -> "A Claude Pro or Max plan through the official Claude Code."
-    ZEN -> "Your opencode account: the free models, and with credit every Zen model, Claude, GPT and Gemini among them."
+    GO -> "La suscripción de opencode: Kimi, GLM, DeepSeek, Qwen, MiniMax y otros modelos abiertos por un precio fijo."
+    CLAUDE -> "Un plan Claude Pro o Max mediante Claude Code oficial."
+    ZEN -> "Tu cuenta de opencode: los modelos gratis y, con saldo, todos los modelos Zen, incluidos Claude, GPT y Gemini."
     else -> null
 }
 
@@ -122,7 +122,7 @@ fun Modifier.clickableRounded(onClick: () -> Unit) = clip(RoundedCornerShape(22.
 @Composable
 fun ProvidersScreen(brain: Brain, back: () -> Unit) {
     var query by remember { mutableStateOf("") }
-    Page("Providers", back, actions = {
+    Page("Proveedores", back, actions = {
         IconButton({ brain.screens.add("config") }) { Icon(Icons.Outlined.Settings, "opencode.json") }
     }) { mod ->
         LazyColumn(mod.navigationBarsPadding().imePadding()) {
@@ -141,7 +141,7 @@ fun ProvidersScreen(brain: Brain, back: () -> Unit) {
                                 Logo(30)
                                 Text(when (id) { ZEN -> "OpenCode Zen"; CLAUDE -> "Claude"; else -> p.name }, style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 12.dp).weight(1f))
-                                if (p.connected) Icon(Icons.Outlined.CheckCircle, "Connected",
+                                if (p.connected) Icon(Icons.Outlined.CheckCircle, "Conectado",
                                     tint = MaterialTheme.colorScheme.primary)
                             }
                             Text(blurb(id).orEmpty(), style = MaterialTheme.typography.bodyMedium,
@@ -154,13 +154,13 @@ fun ProvidersScreen(brain: Brain, back: () -> Unit) {
             val others = brain.integrations.filter { it.id != GO && it.id != ZEN && it.id != CLAUDE }
             val mine = others.filter { it.connected }
             if (mine.isNotEmpty()) {
-                item { Section("Connected") }
+                item { Section("Conectado") }
                 items(mine, key = { "m:" + it.id }) { p -> Line(brain, p) }
             }
-            item { Section("Every provider") }
+            item { Section("Todos los proveedores") }
             item {
                 OutlinedTextField(query, { query = it }, singleLine = true, shape = RoundedCornerShape(28.dp),
-                    placeholder = { Text("Search") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                    placeholder = { Text("Buscar") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
             }
             val q = query.trim().lowercase()
@@ -168,7 +168,7 @@ fun ProvidersScreen(brain: Brain, back: () -> Unit) {
                 (q.isEmpty() || it.name.lowercase().contains(q) || it.id.contains(q)) }
             items(rest, key = { "a:" + it.id }) { p -> Line(brain, p) }
             item {
-                Text("Your own providers (LM Studio, Ollama, proxies) go into opencode.json, as with opencode on a computer: the gear at the top.",
+                Text("Tus propios proveedores (LM Studio, Ollama, proxies) van en opencode.json, igual que en opencode en una computadora: usa el engranaje de arriba.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(24.dp))
             }
@@ -182,7 +182,7 @@ private fun Line(brain: Brain, p: Integration) {
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(p.name, style = MaterialTheme.typography.bodyLarge)
-            val ways = listOfNotNull(if (p.key) "key" else null, if (p.oauth.isNotEmpty()) "sign-in" else null)
+            val ways = listOfNotNull(if (p.key) "clave" else null, if (p.oauth.isNotEmpty()) "inicio de sesión" else null)
             Text(ways.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (p.connected) Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
@@ -201,7 +201,7 @@ fun KeyField(value: String, onValue: (String) -> Unit, label: String) {
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         trailingIcon = {
             Row {
-                IconButton({ clipboard.getText()?.text?.trim()?.let(onValue) }) { Icon(Icons.Outlined.ContentPaste, "Paste") }
+                IconButton({ clipboard.getText()?.text?.trim()?.let(onValue) }) { Icon(Icons.Outlined.ContentPaste, "Pegar") }
                 IconButton({ shown = !shown }) { Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, null) }
             }
         },
@@ -237,7 +237,7 @@ fun ProviderScreen(brain: Brain, id: String, back: () -> Unit) {
             delay(2000)
             when (runCatching { brain.oauthStatus(id, a.getString("attemptID")) }.getOrDefault("pending")) {
                 "complete" -> { attempt = null; brain.loadProviders(); return@LaunchedEffect }
-                "failed", "expired" -> { attempt = null; problem = "Sign-in failed"; return@LaunchedEffect }
+                "failed", "expired" -> { attempt = null; problem = "Error al iniciar sesión"; return@LaunchedEffect }
             }
         }
     }
@@ -250,8 +250,8 @@ fun ProviderScreen(brain: Brain, id: String, back: () -> Unit) {
                 modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Connected", modifier = Modifier.padding(start = 10.dp).weight(1f))
-                    TextButton({ run { brain.disconnect(id) } }, enabled = !working) { Text("Disconnect") }
+                    Text("Conectado", modifier = Modifier.padding(start = 10.dp).weight(1f))
+                    TextButton({ run { brain.disconnect(id) } }, enabled = !working) { Text("Desconectar") }
                 }
             }
 
@@ -266,20 +266,20 @@ fun ProviderScreen(brain: Brain, id: String, back: () -> Unit) {
                 }
             }, enabled = !working && attempt == null, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Outlined.Login, null, Modifier.size(18.dp))
-                Text(m.label ?: "Sign in", Modifier.padding(start = 8.dp))
+                Text(m.label ?: "Iniciar sesión", Modifier.padding(start = 8.dp))
             }
 
             if (p.key) {
-                if (p.oauth.isNotEmpty()) Text("or with a key:", style = MaterialTheme.typography.labelLarge)
+                if (p.oauth.isNotEmpty()) Text("o con una clave:", style = MaterialTheme.typography.labelLarge)
                 keyPage(id)?.let { link ->
                     TextButton({ uri.openUri(link) }) {
                         Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(18.dp))
-                        Text("Get a key", Modifier.padding(start = 8.dp))
+                        Text("Obtener una clave", Modifier.padding(start = 8.dp))
                     }
                 }
-                KeyField(key, { key = it }, "API key")
+                KeyField(key, { key = it }, "Clave de API")
                 Button({ run { brain.connectKey(id, key); key = "" } }, enabled = key.isNotBlank() && !working) {
-                    Text("Connect")
+                    Text("Conectar")
                 }
             }
             if (working) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
@@ -287,7 +287,7 @@ fun ProviderScreen(brain: Brain, id: String, back: () -> Unit) {
 
             val models = brain.models.filter { it.provider == id }
             if (models.isNotEmpty()) {
-                Section("Models")
+                Section("Modelos")
                 for (m in models) Column(Modifier.padding(vertical = 2.dp)) {
                     Text(m.name, style = MaterialTheme.typography.bodyLarge)
                     Text(listOfNotNull(m.id, contextLabel(m.context)).joinToString(" · "), style = MaterialTheme.typography.bodySmall,
@@ -301,25 +301,25 @@ fun ProviderScreen(brain: Brain, id: String, back: () -> Unit) {
     attempt?.let { a ->
         AlertDialog(
             onDismissRequest = {},
-            title = { Text("Sign in in the browser") },
+            title = { Text("Iniciar sesión en el navegador") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     a.str("instructions")?.let { SelectionContainer { Text(it) } }
-                    a.str("url")?.let { u -> TextButton({ runCatching { uri.openUri(u) } }) { Text("Open the page") } }
+                    a.str("url")?.let { u -> TextButton({ runCatching { uri.openUri(u) } }) { Text("Abrir la página") } }
                     if (a.str("mode") == "code") OutlinedTextField(code, { code = it }, singleLine = true,
-                        label = { Text("Code from the page") })
+                        label = { Text("Código de la página") })
                     else Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text("Waiting for the sign-in…", Modifier.padding(start = 10.dp))
+                        Text("Esperando el inicio de sesión…", Modifier.padding(start = 10.dp))
                     }
                 }
             },
             confirmButton = {
                 if (a.str("mode") == "code") TextButton({
                     run { brain.oauthComplete(id, a.getString("attemptID"), code); attempt = null; brain.loadProviders() }
-                }, enabled = code.isNotBlank()) { Text("Done") }
+                }, enabled = code.isNotBlank()) { Text("Listo") }
             },
-            dismissButton = { TextButton({ attempt = null }) { Text("Cancel") } },
+            dismissButton = { TextButton({ attempt = null }) { Text("Cancelar") } },
         )
     }
 }
@@ -337,7 +337,7 @@ fun ConfigScreen(brain: Brain, back: () -> Unit) {
     Page("opencode.json", back) { mod ->
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("opencode's settings, as on a computer: your own providers, MCP servers, agents. You can paste your whole opencode.json.",
+            Text("Los ajustes de opencode, como en una computadora: tus propios proveedores, servidores MCP y agentes. Puedes pegar tu archivo opencode.json completo.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             val t = text
             if (t != null) OutlinedTextField(t, { text = it; result = null }, minLines = 14,
@@ -346,14 +346,14 @@ fun ConfigScreen(brain: Brain, back: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({ clipboard.getText()?.text?.let { text = it; result = null } }) {
                     Icon(Icons.Outlined.ContentPaste, null, Modifier.size(18.dp))
-                    Text("Paste", Modifier.padding(start = 6.dp))
+                    Text("Pegar", Modifier.padding(start = 6.dp))
                 }
                 Button({
                     scope.launch {
-                        result = runCatching { brain.saveConfig(text.orEmpty()); "Saved" }
+                        result = runCatching { brain.saveConfig(text.orEmpty()); "Guardado" }
                             .getOrElse { "Error: ${it.message}" }
                     }
-                }) { Text("Save") }
+                }) { Text("Guardar") }
             }
             result?.let { Text(it) }
             Spacer(Modifier.height(24.dp))
@@ -367,7 +367,7 @@ fun FormDialog(form: JSONObject, onAnswer: (JSONObject) -> Unit, onCancel: () ->
     val values = remember(form.str("id")) { mutableStateMapOf<String, Any>() }
     AlertDialog(
         onDismissRequest = {},
-        title = { Text(form.str("title") ?: "A question") },
+        title = { Text(form.str("title") ?: "Una pregunta") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (f in fields) {
@@ -404,8 +404,8 @@ fun FormDialog(form: JSONObject, onAnswer: (JSONObject) -> Unit, onCancel: () ->
                 val answer = JSONObject()
                 for ((k, v) in values) answer.put(k, if (v is List<*>) org.json.JSONArray(v) else v)
                 onAnswer(answer)
-            }) { Text("Answer") }
+            }) { Text("Responder") }
         },
-        dismissButton = { TextButton(onCancel) { Text("Skip") } },
+        dismissButton = { TextButton(onCancel) { Text("Omitir") } },
     )
 }

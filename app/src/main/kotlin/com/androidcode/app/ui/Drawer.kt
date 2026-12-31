@@ -94,10 +94,10 @@ private fun section(updated: Long): String {
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
     }.timeInMillis
     return when {
-        updated >= day -> "Today"
-        updated >= day - 86_400_000L -> "Yesterday"
-        updated >= day - 7 * 86_400_000L -> "This week"
-        else -> "Earlier"
+        updated >= day -> "Hoy"
+        updated >= day - 86_400_000L -> "Ayer"
+        updated >= day - 7 * 86_400_000L -> "Esta semana"
+        else -> "Anteriores"
     }
 }
 
@@ -123,25 +123,25 @@ fun Drawer(brain: Brain, close: () -> Unit) {
             Column(Modifier.padding(start = 12.dp).weight(1f)) {
                 Text("AndroidCode", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 val inf = brain.infinite
-                Text("${com.androidcode.app.net.Infinite.label(inf.active)} · ${if (inf.working) "Connecting…" else "Connected"}",
+                Text("${com.androidcode.app.net.Infinite.label(inf.active)} · ${if (inf.working) "Conectando…" else "Conectado"}",
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }
-            IconButton({ brain.screens.add("settings"); close() }) { Icon(Icons.Outlined.Settings, "Settings") }
+            IconButton({ brain.screens.add("settings"); close() }) { Icon(Icons.Outlined.Settings, "Ajustes") }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.FilledTonalButton({ brain.openSession(null); close() }, Modifier.weight(1f).height(48.dp)) {
                 Icon(Icons.Outlined.Add, null, Modifier.size(20.dp))
-                Text("New chat", modifier = Modifier.padding(start = 8.dp))
+                Text("Nuevo chat", modifier = Modifier.padding(start = 8.dp))
             }
             androidx.compose.material3.FilledTonalIconButton({ load.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
-                Modifier.size(48.dp)) { Icon(Icons.Outlined.FileUpload, "Import a chat") }
+                Modifier.size(48.dp)) { Icon(Icons.Outlined.FileUpload, "Importar un chat") }
         }
         OutlinedTextField(query, { query = it }, singleLine = true, shape = RoundedCornerShape(28.dp),
-            placeholder = { Text("Search") },
+            placeholder = { Text("Buscar") },
             leadingIcon = { Icon(Icons.Outlined.Search, null) },
-            trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Outlined.Close, "Clear") } },
+            trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Outlined.Close, "Borrar") } },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp))
         var found by remember { mutableStateOf<List<Pair<Session, String>>?>(null) }
         LaunchedEffect(query, brain.sessions.size) {
@@ -164,7 +164,7 @@ fun Drawer(brain: Brain, close: () -> Unit) {
                     }
                 } else {
                     item(key = "found") {
-                        Text("${hits.size} found in titles and messages", style = MaterialTheme.typography.labelMedium,
+                        Text("${hits.size} encontrados en títulos y mensajes", style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
                     }
                     items(hits, key = { "q:" + it.first.id }) { (chat, snippet) -> row(chat, snippet.ifEmpty { null }) }
@@ -176,7 +176,7 @@ fun Drawer(brain: Brain, close: () -> Unit) {
                     item(key = "h:pinned") {
                         Row(Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Outlined.PushPin, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                            Text("Pinned", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                            Text("Fijados", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp))
                         }
                     }
@@ -202,7 +202,7 @@ fun Drawer(brain: Brain, close: () -> Unit) {
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.weight(1f))
                             IconButton({ brain.newChatIn(dir); close() }, Modifier.size(34.dp)) {
-                                Icon(Icons.Outlined.Add, "New chat in this folder", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(Icons.Outlined.Add, "Nuevo chat en esta carpeta", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -211,7 +211,7 @@ fun Drawer(brain: Brain, close: () -> Unit) {
                 if (all.isEmpty()) item {
                     Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Outlined.ChatBubbleOutline, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.outline)
-                        Text("Your chats will be here", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Text("Tus chats aparecerán aquí", color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
                     }
                 }
@@ -220,10 +220,10 @@ fun Drawer(brain: Brain, close: () -> Unit) {
         androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.outlineVariant)
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
             for ((screen, label, icon) in listOf(
-                Triple("providers", "Models", Icons.Outlined.Hub),
-                Triple("network", "Network", Icons.Outlined.Public),
-                Triple("tools", "Skills", Icons.Outlined.Extension),
-                Triple("limits", "Limits", Icons.Outlined.DataUsage),
+                Triple("providers", "Modelos", Icons.Outlined.Hub),
+                Triple("network", "Red", Icons.Outlined.Public),
+                Triple("tools", "Habilidades", Icons.Outlined.Extension),
+                Triple("limits", "Límites", Icons.Outlined.DataUsage),
             )) Column(
                 Modifier.clip(RoundedCornerShape(16.dp)).clickable { brain.screens.add(screen); close() }.padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -240,27 +240,27 @@ fun Drawer(brain: Brain, close: () -> Unit) {
         var title by remember(chat.id) { mutableStateOf(chat.title) }
         AlertDialog(
             onDismissRequest = { renaming = null },
-            title = { Text("Chat name") },
+            title = { Text("Nombre del chat") },
             text = { OutlinedTextField(title, { title = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
-            confirmButton = { TextButton({ brain.rename(chat, title); renaming = null }) { Text("Save") } },
-            dismissButton = { TextButton({ renaming = null }) { Text("Cancel") } },
+            confirmButton = { TextButton({ brain.rename(chat, title); renaming = null }) { Text("Guardar") } },
+            dismissButton = { TextButton({ renaming = null }) { Text("Cancelar") } },
         )
     }
     deleting?.let { chat ->
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text("Delete the chat?") },
+            title = { Text("¿Eliminar el chat?") },
             text = { Text(chat.title) },
-            confirmButton = { TextButton({ brain.delete(chat); deleting = null }) { Text("Delete") } },
-            dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } },
+            confirmButton = { TextButton({ brain.delete(chat); deleting = null }) { Text("Eliminar") } },
+            dismissButton = { TextButton({ deleting = null }) { Text("Cancelar") } },
         )
     }
 }
 
 private fun folderName(brain: Brain, dir: String): String {
-    if (dir == brain.engine.workspace.absolutePath) return "App folder"
+    if (dir == brain.engine.workspace.absolutePath) return "Carpeta de la app"
     val phone = brain.phone.absolutePath
-    if (dir == phone) return "Phone storage"
+    if (dir == phone) return "Almacenamiento del teléfono"
     return dir.trimEnd('/').substringAfterLast('/').ifEmpty { dir }
 }
 
@@ -286,24 +286,24 @@ private fun ChatRow(
         ) {
             Row(Modifier.padding(start = 34.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                    Text(chat.title.ifEmpty { "Untitled" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                    Text(chat.title.ifEmpty { "Sin título" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                     if (snippet != null) Text(snippet, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (brain.busy[chat.id] == true) Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape, modifier = Modifier.size(8.dp)) {}
                 Box {
                     IconButton({ menu = true }, Modifier.size(34.dp)) {
-                        Icon(Icons.Outlined.MoreVert, "More", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Outlined.MoreVert, "Más", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin") },
+                        DropdownMenuItem(text = { Text(if (pinned) "Desanclar" else "Anclar") },
                             leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
                             onClick = { menu = false; brain.togglePin(chat.id) })
-                        DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                        DropdownMenuItem(text = { Text("Renombrar") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
                             onClick = { menu = false; onRename() })
-                        DropdownMenuItem(text = { Text("Export to a file") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) },
+                        DropdownMenuItem(text = { Text("Exportar a un archivo") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) },
                             onClick = { menu = false; onExport() })
-                        DropdownMenuItem(text = { Text("Delete") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                        DropdownMenuItem(text = { Text("Eliminar") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) },
                             onClick = { menu = false; onDelete() })
                     }
                 }

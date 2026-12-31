@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Share
@@ -131,7 +132,7 @@ fun Attachment(brain: Brain, path: String, side: Int = 140, onOpen: (String) -> 
             preview?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
             if (kind == "video") Surface(color = Color.Black.copy(alpha = 0.55f), shape = CircleShape,
                 modifier = Modifier.align(Alignment.Center).size(40.dp)) {
-                Icon(Icons.Outlined.PlayArrow, "Play", tint = Color.White, modifier = Modifier.padding(8.dp))
+                Icon(Icons.Outlined.PlayArrow, "Reproducir", tint = Color.White, modifier = Modifier.padding(8.dp))
             }
             DownloadBadge(brain, path, Modifier.align(Alignment.TopEnd))
         }
@@ -143,9 +144,9 @@ private fun DownloadBadge(brain: Brain, path: String, modifier: Modifier) {
     val scope = rememberCoroutineScope()
     Surface(color = Color.Black.copy(alpha = 0.5f), shape = CircleShape,
         modifier = modifier.padding(5.dp).size(30.dp).clip(CircleShape).clickable {
-            scope.launch { brain.notice = runCatching { "Saved to " + brain.saveToDownloads(path) }.getOrElse { it.message } }
+            scope.launch { brain.notice = runCatching { "Guardado en " + brain.saveToDownloads(path) }.getOrElse { it.message } }
         }) {
-        Icon(Icons.Outlined.Download, "Download", tint = Color.White, modifier = Modifier.padding(6.dp))
+        Icon(Icons.Outlined.Download, "Descargar", tint = Color.White, modifier = Modifier.padding(6.dp))
     }
 }
 
@@ -158,17 +159,17 @@ fun FileCard(brain: Brain, path: String, onOpen: (String) -> Unit) {
         Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.size(40.dp)) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(file.extension.uppercase().take(4).ifEmpty { "FILE" }, style = MaterialTheme.typography.labelSmall,
+                    Text(file.extension.uppercase().take(4).ifEmpty { "ARCH" }, style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer)
                 }
             }
             Column(Modifier.padding(horizontal = 10.dp).weight(1f, fill = false)) {
                 Text(file.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (file.exists()) sizeLabel(file.length()) else "missing", style = MaterialTheme.typography.labelSmall,
+                Text(if (file.exists()) sizeLabel(file.length()) else "faltante", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton({ scope.launch { brain.notice = runCatching { "Saved to " + brain.saveToDownloads(path) }.getOrElse { it.message } } }) {
-                Icon(Icons.Outlined.Download, "Download")
+            IconButton({ scope.launch { brain.notice = runCatching { "Guardado en " + brain.saveToDownloads(path) }.getOrElse { it.message } } }) {
+                Icon(Icons.Outlined.Download, "Descargar")
             }
         }
     }
@@ -178,15 +179,15 @@ fun openExternally(brain: Brain, context: android.content.Context, path: String)
     runCatching {
         val uri = brain.shareUri(path)
         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeOf(path))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Open with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.onFailure { brain.notice = "No app can open this file" }
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Abrir con").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure { brain.notice = "Ninguna app puede abrir este archivo" }
 }
 
 fun share(brain: Brain, context: android.content.Context, path: String) {
     runCatching {
         val uri = brain.shareUri(path)
         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mimeOf(path)).putExtra(Intent.EXTRA_STREAM, uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Compartir").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.onFailure { brain.notice = it.message }
 }
 
@@ -194,18 +195,25 @@ fun share(brain: Brain, context: android.content.Context, path: String) {
 fun MediaViewer(brain: Brain, path: String, close: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val kind = remember(path) { kindOf(path) }
+    var current by remember(path) { mutableStateOf(path) }
+    var editing by remember(path) { mutableStateOf(false) }
+    val kind = remember(current) { kindOf(current) }
     if (kind != "image" && kind != "video") {
-        openExternally(brain, context, path)
+        openExternally(brain, context, current)
         close()
+        return
+    }
+    if (editing) {
+        if (kind == "image") ImageEditor(brain, current, onSaved = { current = it; editing = false }, close = { editing = false })
+        else VideoEditor(brain, current, onSaved = { current = it; editing = false }, close = { editing = false })
         return
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            if (kind == "image") ZoomImage(path) else AndroidView(
+            if (kind == "image") ZoomImage(current) else AndroidView(
                 factory = { c ->
                     VideoView(c).apply {
-                        setVideoPath(path)
+                        setVideoPath(current)
                         val mc = MediaController(c)
                         mc.setAnchorView(this)
                         setMediaController(mc)
@@ -216,13 +224,14 @@ fun MediaViewer(brain: Brain, path: String, close: () -> Unit) {
             )
             Row(Modifier.fillMaxWidth().statusBarsPadding().background(Color.Black.copy(alpha = 0.35f)).padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                IconButton(close) { Icon(Icons.Outlined.Close, "Close", tint = Color.White) }
-                Text(File(path).name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                IconButton(close) { Icon(Icons.Outlined.Close, "Cerrar", tint = Color.White) }
+                Text(File(current).name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                IconButton({ share(brain, context, path) }) { Icon(Icons.Outlined.Share, "Share", tint = Color.White) }
-                IconButton({ openExternally(brain, context, path) }) { Icon(Icons.Outlined.OpenInNew, "Open with", tint = Color.White) }
-                IconButton({ scope.launch { brain.notice = runCatching { "Saved to " + brain.saveToDownloads(path) }.getOrElse { it.message } } }) {
-                    Icon(Icons.Outlined.Download, "Download", tint = Color.White)
+                IconButton({ editing = true }) { Icon(Icons.Outlined.Edit, "Editar", tint = Color.White) }
+                IconButton({ share(brain, context, current) }) { Icon(Icons.Outlined.Share, "Compartir", tint = Color.White) }
+                IconButton({ openExternally(brain, context, current) }) { Icon(Icons.Outlined.OpenInNew, "Abrir con", tint = Color.White) }
+                IconButton({ scope.launch { brain.notice = runCatching { "Guardado en " + brain.saveToDownloads(current) }.getOrElse { it.message } } }) {
+                    Icon(Icons.Outlined.Download, "Descargar", tint = Color.White)
                 }
             }
         }

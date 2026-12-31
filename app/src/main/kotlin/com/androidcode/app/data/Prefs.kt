@@ -15,9 +15,21 @@ data class Prefs(
     val seed: Int = 0xFF4285F4.toInt(),
     val style: String = "tonal",
     val amoled: Boolean = false,
+    val highContrast: Boolean = false,
+    val fontScale: Float = 1f,
+    val fontFamily: String = "gsflex",
+    val fontChosen: Boolean = false,
     val wallpaper: Boolean = false,
     val wallBlur: Float = 12f,
     val wallLight: Float = -0.35f,
+    val wallPreset: Int = 0,
+    val wallFit: String = "crop",
+    val wallZoom: Float = 1f,
+    val wallSaturation: Float = 1f,
+    val wallTint: Int = 0,
+    val wallTintAlpha: Float = 0.25f,
+    val wallVignette: Boolean = false,
+    val wallGlass: Boolean = false,
     val deviceControl: Boolean = false,
     val pinned: List<String> = emptyList(),
     val voiceMode: String = "standard",
@@ -36,6 +48,8 @@ data class Prefs(
     val externalPassword: String = "",
     val netMode: String = "direct",
     val autoRotate: Boolean = true,
+    val autoCompact: Boolean = true,
+    val compactMinTokens: Int = 1,
     val attempts: Int = 15,
     val proxies: List<String> = emptyList(),
     val socks: List<String> = emptyList(),
@@ -52,6 +66,8 @@ data class Prefs(
     val adbMode: String = "",
     val adbSource: String = "shizuku",
     val adbSourceChosen: Boolean = false,
+    val agent: String = "jailbreak",
+    val agentChosen: Boolean = false,
 ) {
     fun json() = jsonOf(
         "model" to model,
@@ -63,31 +79,45 @@ data class Prefs(
         "seed" to seed,
         "style" to style,
         "amoled" to amoled,
+        "highContrast" to highContrast,
+        "fontScale" to fontScale.toDouble(),
+        "fontFamily" to fontFamily,
+        "fontChosen" to fontChosen,
         "wallpaper" to wallpaper,
         "wallBlur" to wallBlur.toDouble(),
         "wallLight" to wallLight.toDouble(),
+        "wallPreset" to wallPreset,
+        "wallFit" to wallFit,
+        "wallZoom" to wallZoom.toDouble(),
+        "wallSaturation" to wallSaturation.toDouble(),
+        "wallTint" to wallTint,
+        "wallTintAlpha" to wallTintAlpha.toDouble(),
+        "wallVignette" to wallVignette,
+        "wallGlass" to wallGlass,
         "deviceControl" to deviceControl,
         "pinned" to JSONArray(pinned),
         "voiceMode" to voiceMode,
         "voiceLangs" to JSONArray(voiceLangs),
         "voiceLanguage" to voiceLanguage,
         "ramblerProvider" to ramblerProvider,
-        "geminiKey" to geminiKey,
-        "groqKey" to groqKey,
+        "geminiKey" to SecretVault.encrypt(geminiKey),
+        "groqKey" to SecretVault.encrypt(groqKey),
         "geminiModel" to geminiModel,
         "groqModel" to groqModel,
         "collapsed" to JSONArray(collapsed),
         "folder" to folder,
         "folderUri" to folderUri,
         "engineVersion" to engineVersion,
-        "externalUrl" to externalUrl,
-        "externalPassword" to externalPassword,
+        "externalUrl" to SecretVault.encrypt(externalUrl),
+        "externalPassword" to SecretVault.encrypt(externalPassword),
         "netMode" to netMode,
         "autoRotate" to autoRotate,
+        "autoCompact" to autoCompact,
+        "compactMinTokens" to compactMinTokens,
         "attempts" to attempts,
-        "proxies" to JSONArray(proxies),
-        "socks" to JSONArray(socks),
-        "proxyListUrl" to proxyListUrl,
+        "proxies" to JSONArray(proxies.map { SecretVault.encrypt(it) }),
+        "socks" to JSONArray(socks.map { SecretVault.encrypt(it) }),
+        "proxyListUrl" to SecretVault.encrypt(proxyListUrl),
         "torHost" to torHost,
         "torPort" to torPort,
         "rootShell" to rootShell,
@@ -100,6 +130,8 @@ data class Prefs(
         "adbMode" to adbMode,
         "adbSource" to adbSource,
         "adbSourceChosen" to adbSourceChosen,
+        "agent" to agent,
+        "agentChosen" to agentChosen,
     )
 
     companion object {
@@ -107,7 +139,11 @@ data class Prefs(
 
         fun load(context: Context): Prefs {
             val o = runCatching { JSONObject(file(context).readText()) }.getOrNull() ?: return Prefs()
-            return Prefs(
+            val savedAgent = o.str("agent")
+            val agentChosen = o.optBoolean("agentChosen")
+            val savedFont = o.str("fontFamily")
+            val fontChosen = o.optBoolean("fontChosen")
+            val loaded = Prefs(
                 model = o.str("model"),
                 favourites = o.optJSONArray("favourites").strings(),
                 recent = o.optJSONArray("recent").strings(),
@@ -117,31 +153,46 @@ data class Prefs(
                 seed = o.optInt("seed", 0xFF4285F4.toInt()),
                 style = o.str("style") ?: "tonal",
                 amoled = o.optBoolean("amoled"),
+                highContrast = o.optBoolean("highContrast"),
+                fontScale = o.optDouble("fontScale", 1.0).toFloat().coerceIn(0.85f, 1.3f),
+                fontFamily = (if (!fontChosen && (savedFont.isNullOrBlank() || savedFont == "system")) "gsflex" else savedFont ?: "gsflex")
+                    .takeIf { it in listOf("system", "gsflex", "sans", "serif", "mono") } ?: "gsflex",
+                fontChosen = fontChosen,
                 wallpaper = o.optBoolean("wallpaper"),
-                wallBlur = o.optDouble("wallBlur", 12.0).toFloat(),
-                wallLight = o.optDouble("wallLight", -0.35).toFloat(),
+                wallBlur = o.optDouble("wallBlur", 12.0).toFloat().coerceIn(0f, 40f),
+                wallLight = o.optDouble("wallLight", -0.35).toFloat().coerceIn(-0.85f, 0.6f),
+                wallPreset = o.optInt("wallPreset", 0).coerceIn(0, 8),
+                wallFit = if (o.str("wallFit") == "fit") "fit" else "crop",
+                wallZoom = o.optDouble("wallZoom", 1.0).toFloat().coerceIn(1f, 2.5f),
+                wallSaturation = o.optDouble("wallSaturation", 1.0).toFloat().coerceIn(0f, 1.6f),
+                wallTint = o.optInt("wallTint", 0),
+                wallTintAlpha = o.optDouble("wallTintAlpha", 0.25).toFloat().coerceIn(0f, 0.85f),
+                wallVignette = o.optBoolean("wallVignette"),
+                wallGlass = o.optBoolean("wallGlass"),
                 deviceControl = o.optBoolean("deviceControl"),
                 pinned = o.optJSONArray("pinned").strings(),
                 voiceMode = o.str("voiceMode") ?: "standard",
                 voiceLangs = o.optJSONArray("voiceLangs").strings().ifEmpty { listOf("en-US") }.take(5),
                 voiceLanguage = o.str("voiceLanguage") ?: "en-US",
                 ramblerProvider = o.str("ramblerProvider") ?: "gemini",
-                geminiKey = o.str("geminiKey") ?: "",
-                groqKey = o.str("groqKey") ?: "",
+                geminiKey = SecretVault.decrypt(o.str("geminiKey") ?: ""),
+                groqKey = SecretVault.decrypt(o.str("groqKey") ?: ""),
                 geminiModel = o.str("geminiModel") ?: "",
                 groqModel = o.str("groqModel") ?: "",
                 collapsed = o.optJSONArray("collapsed").strings(),
                 folder = o.str("folder") ?: "",
                 folderUri = o.str("folderUri") ?: "",
                 engineVersion = o.str("engineVersion") ?: "",
-                externalUrl = o.str("externalUrl") ?: "",
-                externalPassword = o.str("externalPassword") ?: "",
+                externalUrl = SecretVault.decrypt(o.str("externalUrl") ?: ""),
+                externalPassword = SecretVault.decrypt(o.str("externalPassword") ?: ""),
                 netMode = o.str("netMode") ?: "direct",
                 autoRotate = o.optBoolean("autoRotate", true),
+                autoCompact = o.optBoolean("autoCompact", true),
+                compactMinTokens = o.optInt("compactMinTokens", 1).coerceIn(1, 10_000_000),
                 attempts = o.optInt("attempts", 15).coerceIn(15, 50),
-                proxies = o.optJSONArray("proxies").strings(),
-                socks = o.optJSONArray("socks").strings(),
-                proxyListUrl = o.str("proxyListUrl") ?: "",
+                proxies = o.optJSONArray("proxies").strings().map { SecretVault.decrypt(it) },
+                socks = o.optJSONArray("socks").strings().map { SecretVault.decrypt(it) },
+                proxyListUrl = SecretVault.decrypt(o.str("proxyListUrl") ?: ""),
                 torHost = o.str("torHost") ?: "127.0.0.1",
                 torPort = o.optInt("torPort", 9050),
                 rootShell = o.optBoolean("rootShell"),
@@ -154,13 +205,24 @@ data class Prefs(
                 adbMode = o.str("adbMode") ?: "",
                 adbSource = if (o.optBoolean("adbSourceChosen")) o.str("adbSource") ?: "shizuku" else "shizuku",
                 adbSourceChosen = o.optBoolean("adbSourceChosen"),
+                agent = if (!agentChosen && (savedAgent.isNullOrBlank() || savedAgent == "build")) "jailbreak" else savedAgent ?: "jailbreak",
+                agentChosen = agentChosen,
             )
+            val fields = listOf("geminiKey", "groqKey", "externalUrl", "externalPassword", "proxyListUrl")
+            val scalarLegacy = fields.any { k ->
+                val v = o.str(k) ?: ""
+                v.isNotEmpty() && !SecretVault.isEncrypted(v)
+            }
+            val listLegacy = listOf("proxies", "socks").any { k ->
+                o.optJSONArray(k).strings().any { it.isNotEmpty() && !SecretVault.isEncrypted(it) }
+            }
+            if (scalarLegacy || listLegacy) runCatching { save(context, loaded) }
+            return loaded
         }
 
+        @Synchronized
         fun save(context: Context, prefs: Prefs) {
-            val tmp = File(context.filesDir, "prefs.json.tmp")
-            tmp.writeText(prefs.json().toString(1))
-            tmp.renameTo(file(context))
+            writeTextAtomic(file(context), prefs.json().toString(1))
         }
     }
 }
