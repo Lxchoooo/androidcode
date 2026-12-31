@@ -6,9 +6,15 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -29,6 +35,17 @@ jobs:
           manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
           yes | "$manager" --licenses > /dev/null || true
           "$manager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - name: Check signing secrets
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROIDCODE_KEYSTORE_BASE64 }}
+          KEY_PASSWORD: ${{ secrets.ANDROIDCODE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing signing secrets. Add ANDROIDCODE_KEYSTORE_BASE64 and ANDROIDCODE_KEY_PASSWORD in Settings > Secrets and variables > Actions. Without them each build gets a different signature."
+            exit 1
+          fi
 
       - name: Prepare signing key
         env:
@@ -51,13 +68,16 @@ jobs:
         id: version
         run: echo "name=$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
 
+      - name: Add latest APK name
+        run: cp "out/AndroidCode-${{ steps.version.outputs.name }}.apk" out/AndroidCode.apk
+
       - uses: actions/upload-artifact@v4
         with:
           name: AndroidCode-${{ steps.version.outputs.name }}
           path: out/*.apk
 
       - name: Publish release
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.name }}
