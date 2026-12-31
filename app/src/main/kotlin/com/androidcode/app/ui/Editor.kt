@@ -79,9 +79,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 
-private data class Stroke(val points: List<Offset>, val color: Color, val width: Float)
+private data class DrawStroke(val points: List<Offset>, val color: Color, val width: Float)
 
-private fun renderStrokes(src: Bitmap, list: List<Stroke>): Bitmap {
+private fun renderStrokes(src: Bitmap, list: List<DrawStroke>): Bitmap {
     if (list.isEmpty()) return src
     val out = src.copy(Bitmap.Config.ARGB_8888, true)
     val canvas = AndroidCanvas(out)
@@ -116,8 +116,8 @@ private fun renderStrokes(src: Bitmap, list: List<Stroke>): Bitmap {
 fun ImageEditor(brain: Brain, path: String, onSaved: (String) -> Unit, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var strokes by remember { mutableStateOf(listOf<Stroke>()) }
-    var current by remember { mutableStateOf<Stroke?>(null) }
+    var strokes by remember { mutableStateOf(listOf<DrawStroke>()) }
+    var current by remember { mutableStateOf<DrawStroke?>(null) }
     var color by remember { mutableStateOf(Color.Red) }
     var thick by remember { mutableFloatStateOf(0.006f) }
     var cropMode by remember { mutableStateOf(false) }
@@ -269,7 +269,7 @@ fun ImageEditor(brain: Brain, path: String, onSaved: (String) -> Unit, close: ()
                                     detectDragGestures(
                                         onDragStart = { pos ->
                                             error = null
-                                            current = Stroke(listOf(norm(pos)), color, thick)
+                                            current = DrawStroke(listOf(norm(pos)), color, thick)
                                         },
                                         onDrag = { change, _ ->
                                             val c = current
