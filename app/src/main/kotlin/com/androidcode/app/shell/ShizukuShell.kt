@@ -7,11 +7,16 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
+import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 object ShizukuShell {
@@ -74,23 +79,67 @@ object ShizukuShell {
     }
 
     suspend fun run(command: String, workdir: String? = null, timeoutMs: Long = 120_000): ShellResult = withContext(Dispatchers.IO) {
-        if (!Shizuku.pingBinder()) return@withContext ShellResult("", "", -1, "Shizuku is not running. Open Shizuku and start it")
+        if (!Shizuku.pingBinder()) return@withContext ShellResult("", "", -1, "Shizuku no está en ejecución. Abre Shizuku e inícialo")
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED)
-            return@withContext ShellResult("", "", -1, "AndroidCode has no Shizuku permission. Grant it in AndroidCode > Settings > Termux, root and ADB")
+            return@withContext ShellResult("", "", -1, "AndroidCode no tiene permiso de Shizuku. Concédelo en AndroidCode > Ajustes > Termux, root y ADB")
         val full = if (workdir.isNullOrBlank()) command else "cd '${workdir.replace("'", "'\\''")}' 2>/dev/null; $command"
         val process = runCatching { spawn(full) }.getOrElse {
-            return@withContext ShellResult("", "", -1, "Shizuku could not start the command: ${it.cause?.message ?: it.message}")
+            return@withContext ShellResult("", "", -1, "Shizuku no pudo iniciar el comando: ${it.cause?.message ?: it.message}")
         }
         runCatching { process.outputStream.close() }
-        coroutineScope {
-            val out = async(Dispatchers.IO) { process.inputStream.bufferedReader().readText() }
-            val err = async(Dispatchers.IO) { process.errorStream.bufferedReader().readText() }
-            val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        val readers = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val out = readers.async { readLimited(process.inputStream) }
+        val err = readers.async { readLimited(process.errorStream) }
+        try {
+            val finished = runCatching { process.waitFor(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
             if (!finished) {
-                process.destroy()
-                return@coroutineScope ShellResult(out.await().take(MAX), err.await().take(MAX), -1, "Timed out after ${timeoutMs / 1000}s")
+                terminate(process)
+                val stdout = withTimeoutOrNull(1000) { out.await() }.orEmpty()
+                val stderr = withTimeoutOrNull(1000) { err.await() }.orEmpty()
+                ShellResult(stdout.take(MAX), stderr.take(MAX), -1, "Tiempo de espera agotado tras ${timeoutMs / 1000} s")
+            } else {
+                val stdout = awaitOutput(out, process)
+                val stderr = awaitOutput(err, process)
+                ShellResult(stdout.take(MAX), stderr.take(MAX), runCatching { process.exitValue() }.getOrDefault(-1))
             }
-            ShellResult(out.await().take(MAX), err.await().take(MAX), process.exitValue())
+        } finally {
+            readers.cancel()
         }
+    }
+
+    private fun terminate(process: Process) {
+        runCatching { process.destroy() }
+        val stopped = runCatching { process.waitFor(300, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!stopped) {
+            runCatching { process.destroyForcibly() }
+            runCatching { process.waitFor(500, TimeUnit.MILLISECONDS) }
+        }
+        runCatching { process.inputStream.close() }
+        runCatching { process.errorStream.close() }
+        runCatching { process.outputStream.close() }
+    }
+
+    private suspend fun awaitOutput(job: Deferred<String>, process: Process): String {
+        return withTimeoutOrNull(1500) { job.await() } ?: run {
+            runCatching { process.inputStream.close() }
+            runCatching { process.errorStream.close() }
+            withTimeoutOrNull(500) { job.await() }.orEmpty()
+        }
+    }
+
+    private fun readLimited(input: InputStream): String {
+        val sb = StringBuilder()
+        val buf = CharArray(4096)
+        try {
+            input.bufferedReader(Charsets.UTF_8).use { reader ->
+                while (true) {
+                    val n = reader.read(buf)
+                    if (n < 0) break
+                    if (sb.length < MAX) sb.append(buf, 0, minOf(n, MAX - sb.length))
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return sb.toString()
     }
 }

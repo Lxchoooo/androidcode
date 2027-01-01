@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import com.androidcode.app.Alerts
 import com.androidcode.app.Brain
 import kotlinx.coroutines.launch
 
@@ -51,15 +52,23 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             AppTheme(brain.prefs) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) { Root(brain) }
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+                    Root(brain, onBackToBackground = { moveTaskToBack(true) })
+                }
             }
         }
     }
 
     override fun onResume() {
         super.onResume()
+        brain.setAppVisible(true)
         brain.checkFiles()
         brain.adbAutoConnect()
+    }
+
+    override fun onPause() {
+        brain.setAppVisible(false)
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -68,6 +77,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun take(intent: Intent?) {
+        val session = intent?.getStringExtra(Alerts.EXTRA_SESSION)
+        if (intent != null && !session.isNullOrBlank()) {
+            intent.removeExtra(Alerts.EXTRA_SESSION)
+            lifecycleScope.launch {
+                brain.screens.clear()
+                brain.openSession(session)
+            }
+            return
+        }
         if (intent?.action != Intent.ACTION_SEND) return
         val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         val uri = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -82,13 +100,14 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Root(brain: Brain) {
+private fun Root(brain: Brain, onBackToBackground: () -> Unit) {
     VpnAsk(brain)
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val top = brain.screens.lastOrNull()
     BackHandler(top != null) { brain.screens.removeAt(brain.screens.lastIndex) }
     BackHandler(top == null && drawer.isOpen) { scope.launch { drawer.close() } }
+    BackHandler(top == null && !drawer.isOpen) { onBackToBackground() }
     AnimatedContent(top, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "screen") { screen ->
         val back = { if (brain.screens.isNotEmpty()) brain.screens.removeAt(brain.screens.lastIndex) }
         when {

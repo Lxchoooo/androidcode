@@ -24,10 +24,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -80,8 +80,11 @@ private fun Toggle(title: String, sub: String?, value: Boolean, enabled: Boolean
 @Composable
 fun LookSettings(brain: Brain) {
     val p = brain.prefs
+    var customColor by remember { mutableStateOf(false) }
+    ActivityModeSettings(brain)
+    Text("Tema", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
-        val modes = listOf("system" to "System", "light" to "Light", "dark" to "Dark")
+        val modes = listOf("system" to "Sistema", "light" to "Claro", "dark" to "Oscuro")
         modes.forEachIndexed { i, (v, label) ->
             SegmentedButton(
                 selected = p.theme == v,
@@ -90,14 +93,16 @@ fun LookSettings(brain: Brain) {
             ) { Text(label) }
         }
     }
-    Toggle("Material You from the wallpaper", if (Build.VERSION.SDK_INT >= 31) "Colors follow your phone's wallpaper and system theme"
-        else "Needs Android 12", p.dynamic && Build.VERSION.SDK_INT >= 31, Build.VERSION.SDK_INT >= 31) { v -> brain.update { it.copy(dynamic = v) } }
+    Toggle("Material You del fondo de pantalla", if (Build.VERSION.SDK_INT >= 31) "Los colores siguen el fondo de pantalla y el tema del sistema"
+        else "Requiere Android 12", p.dynamic && Build.VERSION.SDK_INT >= 31, Build.VERSION.SDK_INT >= 31) { v -> brain.update { it.copy(dynamic = v) } }
     if (!p.dynamic || Build.VERSION.SDK_INT < 31) {
         Text("Color", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for ((seed, name) in seeds) {
                 val on = p.seed == seed
-                val scheme = remember(seed, p.style) { runCatching { schemeOf(seed, p.style, false) }.getOrNull() }
+                val scheme = remember(seed, p.style, p.highContrast) {
+                    runCatching { schemeOf(seed, p.style, false, if (p.highContrast) 1f else 0f) }.getOrNull()
+                }
                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     border = if (on) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                     modifier = Modifier.size(56.dp).clip(CircleShape).clickable { brain.update { it.copy(seed = seed, dynamic = false) } }) {
@@ -116,13 +121,97 @@ fun LookSettings(brain: Brain) {
                 }
             }
         }
+        Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+            FilterChip(p.seed !in seeds.map { it.first }, { customColor = true }, label = { Text("Color personalizado…") })
+        }
         Spacer(Modifier.height(8.dp))
-        Text("Style", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
+        Text("Estilo", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((v, label) in styles) FilterChip(p.style == v, { brain.update { it.copy(style = v, dynamic = false) } }, label = { Text(label) })
         }
+        Toggle("Alto contraste", "Colores más marcados para leer mejor con luz intensa", p.highContrast) { v ->
+            brain.update { it.copy(highContrast = v) }
+        }
     }
-    Toggle("Pure black", "Black background in dark mode, for OLED screens", p.amoled) { v -> brain.update { it.copy(amoled = v) } }
+    Toggle("Negro puro", "Fondo negro en modo oscuro, para pantallas OLED", p.amoled) { v -> brain.update { it.copy(amoled = v) } }
+    Text("Texto", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
+    Text("Tamaño de texto: ${(p.fontScale * 100).toInt()}%", modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+    Slider(p.fontScale, { v -> brain.update { it.copy(fontScale = v) } }, valueRange = 0.85f..1.3f, modifier = Modifier.padding(horizontal = 20.dp))
+    if (p.fontScale != 1f) {
+        TextButton({ brain.update { it.copy(fontScale = 1f) } }, modifier = Modifier.padding(horizontal = 12.dp)) { Text("Restablecer tamaño") }
+    }
+    Text("Fuente", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((v, label) in appFonts) {
+            FilterChip(p.fontFamily == v, { brain.update { it.copy(fontFamily = v, fontChosen = true) } }, label = { Text(label) })
+        }
+    }
+    if (customColor) {
+        ColorPickDialog(p.seed, onDismiss = { customColor = false }) { color ->
+            brain.update { it.copy(seed = color, dynamic = false) }
+            customColor = false
+        }
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun ActivityModeSettings(brain: Brain) {
+    val p = brain.prefs
+    val modes = listOf(
+        Triple("full", "Completo", "Muestra el razonamiento, los archivos editados y los comandos tal como ocurren."),
+        Triple("summary", "Resumen", "Una sola línea con lo que hizo; tócala para expandir el razonamiento, los archivos y los comandos."),
+        Triple("answers", "Solo respuestas", "Oculta por completo el razonamiento, los archivos editados y los comandos."),
+    )
+    Text("Actividad del chat", style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
+    Text("Cuánto detalle se ve del razonamiento, los archivos editados y los comandos que corre el modelo.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 24.dp))
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((value, label, _) in modes) FilterChip(
+            selected = p.activityMode == value,
+            onClick = { brain.update { it.copy(activityMode = value) } },
+            label = { Text(label) },
+        )
+    }
+    val current = modes.firstOrNull { it.first == p.activityMode } ?: modes[1]
+    Text(current.third, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp))
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun ColorPickDialog(initial: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    val hsv = remember(initial) { FloatArray(3).also { android.graphics.Color.colorToHSV(initial, it) } }
+    var hue by remember { mutableStateOf(hsv[0]) }
+    var sat by remember { mutableStateOf(hsv[1]) }
+    var value by remember { mutableStateOf(hsv[2].coerceAtLeast(0.15f)) }
+    val picked = remember(hue, sat, value) {
+        android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value))
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Color personalizado") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(shape = CircleShape, color = Color(picked), modifier = Modifier.size(44.dp)) {}
+                    Text("#%06X".format(picked and 0xFFFFFF), fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(start = 12.dp))
+                }
+                Text("Tono: ${hue.toInt()}°", modifier = Modifier.padding(top = 12.dp))
+                Slider(hue, { hue = it }, valueRange = 0f..360f)
+                Text("Saturación: ${(sat * 100).toInt()}%")
+                Slider(sat, { sat = it }, valueRange = 0f..1f)
+                Text("Brillo: ${(value * 100).toInt()}%")
+                Slider(value, { value = it }, valueRange = 0.15f..1f)
+            }
+        },
+        confirmButton = { TextButton({ onPick(picked) }) { Text("Aplicar") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancelar") } },
+    )
 }
 
 @Composable
@@ -133,20 +222,72 @@ fun WallpaperSettings(brain: Brain) {
         if (uri != null) scope.launch { runCatching { brain.setWallpaper(uri) }.onFailure { brain.notice = it.message } }
     }
     val has = p.wallpaper && brain.wallpaperFile.exists()
+
+    Text("Imagen de fondo", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
     Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
-            Text(if (has) "Change picture" else "Pick a picture")
+            Text(if (has) "Cambiar imagen" else "Elegir una imagen")
         }
-        if (has) TextButton({ brain.removeWallpaper() }) { Text("Remove") }
+        if (has) TextButton({ brain.removeWallpaper() }) { Text("Quitar") }
     }
     if (has) {
-        Text("Blur: ${p.wallBlur.toInt()}", modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+        Text("Ajuste", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp)) {
+            val fits = listOf("crop" to "Recortar", "fit" to "Encajar")
+            fits.forEachIndexed { i, (v, label) ->
+                SegmentedButton(
+                    selected = p.wallFit == v,
+                    onClick = { brain.update { it.copy(wallFit = v) } },
+                    shape = SegmentedButtonDefaults.itemShape(i, fits.size),
+                ) { Text(label) }
+            }
+        }
+        Text("Zoom: ${(p.wallZoom * 100).toInt()}%", modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+        Slider(p.wallZoom, { v -> brain.update { it.copy(wallZoom = v) } }, valueRange = 1f..2.5f, modifier = Modifier.padding(horizontal = 20.dp))
+        Text("Desenfoque: ${p.wallBlur.toInt()}", modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
         Slider(p.wallBlur, { v -> brain.update { it.copy(wallBlur = v) } }, valueRange = 0f..40f, modifier = Modifier.padding(horizontal = 20.dp))
-        if (Build.VERSION.SDK_INT < 31) Text("Blur needs Android 12", style = MaterialTheme.typography.bodySmall,
+        if (Build.VERSION.SDK_INT < 31) Text("El desenfoque requiere Android 12", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 24.dp))
         val pct = (p.wallLight * 100).toInt()
-        Text("Brightness: ${if (pct > 0) "+$pct" else "$pct"}%", modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+        Text("Brillo: ${if (pct > 0) "+$pct" else "$pct"}%", modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
         Slider(p.wallLight, { v -> brain.update { it.copy(wallLight = v) } }, valueRange = -0.85f..0.6f, modifier = Modifier.padding(horizontal = 20.dp))
+        Text("Saturación: ${(p.wallSaturation * 100).toInt()}%", modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+        Slider(p.wallSaturation, { v -> brain.update { it.copy(wallSaturation = v) } }, valueRange = 0f..1.6f, modifier = Modifier.padding(horizontal = 20.dp))
+    }
+
+    if (has || p.wallPreset > 0) {
+        Text("Tinte de color", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((tint, name) in wallTints) {
+                FilterChip(p.wallTint == tint, {
+                    brain.update { it.copy(wallTint = tint, wallTintAlpha = if (tint != 0 && it.wallTintAlpha < 0.08f) 0.25f else it.wallTintAlpha) }
+                }, label = { Text(name) })
+            }
+        }
+        if (p.wallTint != 0) {
+            Text("Intensidad del tinte: ${(p.wallTintAlpha * 100).toInt()}%", modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+            Slider(p.wallTintAlpha, { v -> brain.update { it.copy(wallTintAlpha = v) } }, valueRange = 0.05f..0.85f, modifier = Modifier.padding(horizontal = 20.dp))
+        }
+    }
+
+    Text("Degradado", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
+    Text("Se usa cuando no hay imagen de fondo.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 24.dp))
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(p.wallPreset == 0, { brain.update { it.copy(wallPreset = 0) } }, label = { Text("Ninguno") })
+        for ((i, preset) in wallpaperPresets.withIndex()) {
+            FilterChip(p.wallPreset == i + 1, { brain.update { it.copy(wallPreset = i + 1) } }, label = { Text(preset.name) })
+        }
+    }
+    if (has) Text("Hay una imagen activa; quítala para ver el degradado.", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp))
+    if (has || p.wallPreset > 0) {
+        Toggle("Degradado de legibilidad", "Fundido arriba y abajo para que se lean mejor los controles.", p.wallVignette) { v ->
+            brain.update { it.copy(wallVignette = v) }
+        }
+        Toggle("Paneles translúcidos", "Burbujas, tarjetas y barra de entrada dejan ver el fondo.", p.wallGlass) { v ->
+            brain.update { it.copy(wallGlass = v) }
+        }
     }
 }
 
@@ -163,8 +304,8 @@ fun ControlSettings(brain: Brain) {
     }
     LaunchedEffect(Unit) { while (true) { delay(1500); running = Control.running } }
     val on = brain.prefs.deviceControl
-    Toggle("Control my device",
-        "Lets the AI see the screen, take screenshots, tap, swipe, type and open apps through Android accessibility. Turn it off any time.",
+    Toggle("Controlar mi dispositivo",
+        "Permite que la IA vea la pantalla, haga capturas, toque, deslice, escriba y abra apps mediante la accesibilidad de Android. Puedes desactivarlo en cualquier momento.",
         on && running) { v ->
         if (v) {
             brain.setDeviceControl(true)
@@ -178,26 +319,26 @@ fun ControlSettings(brain: Brain) {
         }
     }
     Text(when {
-        on && running -> "On. The model has screen_read, screen_shot, screen_tap, screen_swipe, screen_type, screen_press, open_app and list_apps."
-        on -> "Waiting for Android: in Accessibility, open Installed apps, pick \"AndroidCode: Control my device\" and turn it on. If it is greyed out, open AndroidCode's App info, tap the ⋮ menu and choose \"Allow restricted settings\" first."
-        else -> "Off. The AI cannot see or touch the screen."
+        on && running -> "Activado. El modelo dispone de screen_read, screen_shot, screen_tap, screen_swipe, screen_type, screen_press, open_app y list_apps."
+        on -> "Esperando a Android: en Accesibilidad, abre Apps instaladas, elige \"AndroidCode: Controlar mi dispositivo\" y actívalo. Si aparece en gris, abre Información de la app de AndroidCode, toca el menú ⋮ y elige primero \"Permitir ajustes restringidos\"."
+        else -> "Desactivado. La IA no puede ver ni tocar la pantalla."
     }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
     if (on && !running) Row(Modifier.padding(horizontal = 12.dp)) {
-        TextButton({ Control.openSettings(context) }) { Text("Open Accessibility") }
+        TextButton({ Control.openSettings(context) }) { Text("Abrir Accesibilidad") }
         TextButton({
             runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))) }
-        }) { Text("App info") }
+        }) { Text("Información de la app") }
     }
 }
 
 private val promptFiles = listOf(
-    "androidcode.md" to "About the app and the phone",
-    "privileged.md" to "Root and ADB permission",
-    "tools.md" to "AndroidCode tools",
-    "device-control.md" to "Control my device",
-    "android.md" to "Shell without root",
-    "root-shell.md" to "Shell as root",
+    "androidcode.md" to "Acerca de la app y del teléfono",
+    "privileged.md" to "Permisos de root y ADB",
+    "tools.md" to "Herramientas de AndroidCode",
+    "device-control.md" to "Controlar mi dispositivo",
+    "android.md" to "Terminal sin root",
+    "root-shell.md" to "Terminal como root",
 )
 
 @Composable
@@ -206,25 +347,25 @@ fun PromptsScreen(brain: Brain, back: () -> Unit) {
     var text by remember(name) { mutableStateOf(brain.promptText(name)) }
     var edited by remember(name) { mutableStateOf(brain.promptEdited(name)) }
     var saved by remember { mutableStateOf(false) }
-    Page("AI instructions", back) { mod ->
+    Page("Instrucciones de IA", back) { mod ->
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()) {
-            Text("These Markdown files are joined into the system instructions the model gets in every chat. Changes apply to the next message.",
+            Text("Estos archivos Markdown se unen a las instrucciones de sistema que recibe el modelo en cada chat. Los cambios se aplican al siguiente mensaje.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for ((f, label) in promptFiles) FilterChip(f == name, { name = f; saved = false }, label = { Text(label) })
             }
-            Text(name + if (edited) " · edited" else " · default", style = MaterialTheme.typography.labelMedium,
+            Text(name + if (edited) " · editado" else " · predeterminado", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 24.dp))
             OutlinedTextField(text, { text = it; saved = false }, minLines = 12,
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
             Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ brain.savePromptText(name, text); edited = true; saved = true }) { Text("Save") }
+                TextButton({ brain.savePromptText(name, text); edited = true; saved = true }) { Text("Guardar") }
                 TextButton({ brain.resetPromptText(name); text = brain.defaultPrompt(name); edited = false; saved = true }, enabled = edited) {
-                    Text("Reset to default")
+                    Text("Restablecer")
                 }
-                if (saved) Text("Saved", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                if (saved) Text("Guardado", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
             Spacer(Modifier.height(32.dp))
         }

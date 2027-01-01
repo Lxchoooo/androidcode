@@ -200,7 +200,7 @@ private fun CodeBlock(lang: String, code: String) {
         modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(lang.ifEmpty { "code" }, style = MaterialTheme.typography.labelMedium,
+                Text(lang.ifEmpty { "código" }, style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 IconButton(onClick = { clipboard.setText(AnnotatedString(code)); copied = true }) {
                     Icon(if (copied) Icons.Outlined.Done else Icons.Outlined.ContentCopy, null, Modifier.size(18.dp),

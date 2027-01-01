@@ -106,6 +106,8 @@ class Message(
     val tokensOut: Long = 0,
     val done: Boolean = true,
     val contextTokens: Long = 0,
+    val created: Long = 0,
+    val completed: Long = 0,
 ) {
     val user get() = role == "user"
 
@@ -142,6 +144,7 @@ class Message(
                         }
                     }
                     val tokens = o.optJSONObject("tokens")
+                    val time = o.optJSONObject("time")
                     Message(id, "assistant", parts = parts,
                         model = o.optJSONObject("model")?.str("id"),
                         error = error(o.optJSONObject("error")),
@@ -150,13 +153,33 @@ class Message(
                         tokensOut = (tokens?.optLong("output") ?: 0) + (tokens?.optLong("reasoning") ?: 0),
                         contextTokens = (tokens?.optLong("input") ?: 0) + (tokens?.optLong("output") ?: 0) +
                             (tokens?.optJSONObject("cache")?.let { it.optLong("read") + it.optLong("write") } ?: 0),
-                        done = o.optJSONObject("time")?.has("completed") == true)
+                        done = time?.has("completed") == true,
+                        created = time?.optLong("created") ?: 0,
+                        completed = if (time?.has("completed") == true) time.optLong("completed") else 0)
                 }
                 "idle" -> Message(id, "idle", outcome = o.str("outcome"), error = error(o.optJSONObject("error")),
                     errorType = o.optJSONObject("error")?.str("type"))
                 else -> null
             }
         }
+    }
+}
+
+class SlashCommand(val name: String, val description: String) {
+    companion object {
+        fun from(o: JSONObject) = SlashCommand(o.str("name") ?: "", o.str("description") ?: "")
+    }
+}
+
+class AgentInfo(val id: String, val name: String, val description: String, val primary: Boolean, val hidden: Boolean) {
+    companion object {
+        fun from(o: JSONObject) = AgentInfo(
+            id = o.str("id") ?: "",
+            name = o.str("name") ?: o.str("id") ?: "",
+            description = o.str("description") ?: "",
+            primary = o.str("mode") == "primary",
+            hidden = o.optBoolean("hidden"),
+        )
     }
 }
 

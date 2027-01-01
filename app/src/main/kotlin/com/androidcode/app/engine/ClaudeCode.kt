@@ -2,7 +2,9 @@ package com.androidcode.app.engine
 
 import android.content.Context
 import android.net.ConnectivityManager
+import com.androidcode.app.data.readTextLimited
 import com.androidcode.app.data.str
+import com.androidcode.app.data.writeTextAtomic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -11,6 +13,8 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.URL
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
 class ClaudeCode(private val context: Context, private val engine: Engine) {
@@ -33,7 +37,7 @@ class ClaudeCode(private val context: Context, private val engine: Engine) {
 
     fun writeResolv() {
         engine.home.mkdirs()
-        resolv.writeText(dns())
+        writeTextAtomic(resolv, dns())
     }
 
     fun dns(): String {
@@ -47,8 +51,8 @@ class ClaudeCode(private val context: Context, private val engine: Engine) {
     }
 
     suspend fun latest(): Pair<String, String> = withContext(Dispatchers.IO) {
-        val o = JSONObject(fetch("$REGISTRY/latest").use { it.bufferedReader().readText() })
-        o.getString("version") to (o.optJSONObject("dist")?.str("tarball") ?: error("npm: no tarball"))
+        val o = JSONObject(fetch("$REGISTRY/latest").use { it.readTextLimited(4 * 1024 * 1024) })
+        o.getString("version") to (o.optJSONObject("dist")?.str("tarball") ?: error("npm: no hay paquete"))
     }
 
     suspend fun install(progress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
@@ -69,13 +73,13 @@ class ClaudeCode(private val context: Context, private val engine: Engine) {
                 override fun read(b: ByteArray, off: Int, len: Int): Int =
                     inner.read(b, off, len).also { if (it > 0) { done += it; progress(done, total) } }
             }
-            if (!Tar.extract(GZIPInputStream(counted.buffered(1 shl 16)), "package/claude", part)) error("npm: no claude in the package")
+            if (!Tar.extract(GZIPInputStream(counted.buffered(1 shl 16)), "package/claude", part)) error("npm: no hay claude en el paquete")
         } finally {
             c.disconnect()
         }
         part.setExecutable(true)
-        if (!part.renameTo(bin)) error("can't place $bin")
-        versionFile.writeText(version)
+        if (!part.renameTo(bin)) error("No se puede colocar $bin")
+        writeTextAtomic(versionFile, version)
     }
 
     fun remove() {
@@ -91,15 +95,39 @@ class ClaudeCode(private val context: Context, private val engine: Engine) {
         return pb.start()
     }
 
-    suspend fun run(vararg args: String): String = withContext(Dispatchers.IO) {
+    suspend fun run(vararg args: String, timeoutMs: Long = 30_000): String = withContext(Dispatchers.IO) {
         writeResolv()
         val pb = ProcessBuilder(listOf("$libs/libclaude.so") + args).directory(engine.workspace).redirectErrorStream(true)
         pb.environment().putAll(engine.baseEnv() + env())
         val p = pb.start()
-        p.outputStream.close()
-        val out = p.inputStream.bufferedReader().readText()
-        p.waitFor()
-        out.trim()
+        runCatching { p.outputStream.close() }
+        val out = StringBuilder()
+        val reader = Thread {
+            try {
+                p.inputStream.bufferedReader().use { r ->
+                    val buf = CharArray(4096)
+                    while (true) {
+                        val n = r.read(buf)
+                        if (n < 0) break
+                        synchronized(out) {
+                            if (out.length < 200_000) out.append(buf, 0, minOf(n, 200_000 - out.length))
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }.apply { isDaemon = true; name = "claude-run"; start() }
+        val finished = runCatching { p.waitFor(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!finished) {
+            runCatching { p.destroy() }
+            if (!runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                runCatching { p.destroyForcibly() }
+                runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }
+            }
+            runCatching { p.inputStream.close() }
+        }
+        runCatching { reader.join(1000) }
+        synchronized(out) { out.toString().trim() }
     }
 
     suspend fun usage(): JSONObject? = withContext(Dispatchers.IO) {
@@ -110,6 +138,21 @@ class ClaudeCode(private val context: Context, private val engine: Engine) {
             .redirectError(File(engine.home, "claude-usage.log"))
         pb.environment().putAll(engine.baseEnv() + env())
         val p = pb.start()
+        val queue = LinkedBlockingQueue<Any>()
+        val eof = Any()
+        val readerThread = Thread {
+            try {
+                p.inputStream.bufferedReader().use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        queue.offer(line)
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                queue.offer(eof)
+            }
+        }.apply { isDaemon = true; name = "claude-usage"; start() }
         try {
             p.outputStream.bufferedWriter().apply {
                 write("""{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}""" + "\n")
@@ -117,19 +160,29 @@ class ClaudeCode(private val context: Context, private val engine: Engine) {
                 flush()
             }
             val deadline = System.currentTimeMillis() + 40_000
-            val reader = p.inputStream.bufferedReader()
-            while (System.currentTimeMillis() < deadline) {
-                val line = reader.readLine() ?: break
+            while (true) {
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0) break
+                val item = runCatching { queue.poll(remaining, TimeUnit.MILLISECONDS) }.getOrNull() ?: break
+                if (item === eof) break
+                val line = item as? String ?: continue
                 if (!line.contains("\"usage\"")) continue
                 val o = runCatching { JSONObject(line) }.getOrNull() ?: continue
                 val r = o.optJSONObject("response") ?: continue
                 if (r.str("request_id") != "usage") continue
-                if (r.str("subtype") != "success") error(r.str("error") ?: "get_usage failed")
+                if (r.str("subtype") != "success") error(r.str("error") ?: "Falló get_usage")
                 return@withContext r.optJSONObject("response")
             }
             null
         } finally {
-            p.destroy()
+            runCatching { p.outputStream.close() }
+            runCatching { p.inputStream.close() }
+            runCatching { p.destroy() }
+            if (!runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                runCatching { p.destroyForcibly() }
+                runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }
+            }
+            readerThread.interrupt()
         }
     }
 

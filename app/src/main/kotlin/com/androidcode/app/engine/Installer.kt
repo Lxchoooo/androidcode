@@ -2,6 +2,8 @@ package com.androidcode.app.engine
 
 import android.content.Context
 import android.system.Os
+import com.androidcode.app.data.readTextLimited
+import com.androidcode.app.data.writeTextAtomic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -39,14 +41,14 @@ object Installer {
     }
 
     suspend fun available(): List<String> = withContext(Dispatchers.IO) {
-        val o = JSONObject(fetch(REGISTRY).use { it.bufferedReader().readText() })
+        val o = JSONObject(fetch(REGISTRY).use { it.readTextLimited(4 * 1024 * 1024) })
         o.optJSONObject("versions")?.keys()?.asSequence()?.filter { !it.contains("-") }?.toList()?.takeLast(15)?.reversed() ?: emptyList()
     }
 
     suspend fun install(context: Context, version: String, progress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
-        val meta = JSONObject(fetch("$REGISTRY/$version").use { it.bufferedReader().readText() })
-        val dist = meta.optJSONObject("dist") ?: error("npm: no dist for $version")
-        val tarball = dist.optString("tarball").ifEmpty { error("npm: no tarball") }
+        val meta = JSONObject(fetch("$REGISTRY/$version").use { it.readTextLimited(4 * 1024 * 1024) })
+        val dist = meta.optJSONObject("dist") ?: error("npm: no hay distribución para $version")
+        val tarball = dist.optString("tarball").ifEmpty { error("npm: no hay paquete") }
         val integrity = dist.optString("integrity")
         val dir = dir(context).apply { mkdirs() }
         val archive = File(dir, "cli.tgz.part")
@@ -79,18 +81,18 @@ object Installer {
             val got = "sha512-" + Base64.getEncoder().encodeToString(digest.digest())
             if (got != integrity) {
                 archive.delete()
-                error("The engine download is damaged (sha512 mismatch)")
+                error("La descarga del motor está dañada (sha512 no coincide)")
             }
         }
         val part = File(dir, "opencode.part")
         val ok = GZIPInputStream(archive.inputStream().buffered(1 shl 16)).use { Tar.extract(it, "package/bin/opencode", part) }
         archive.delete()
-        if (!ok) error("npm: no opencode binary in the package")
+        if (!ok) error("npm: no hay binario de opencode en el paquete")
         part.setExecutable(true)
         val bin = binary(context)
         bin.delete()
-        if (!part.renameTo(bin)) error("Cannot place $bin")
-        versionFile(context).writeText(version)
+        if (!part.renameTo(bin)) error("No se puede colocar $bin")
+        writeTextAtomic(versionFile(context), version)
         linkLibs(context)
     }
 

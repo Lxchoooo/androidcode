@@ -11,7 +11,11 @@ import java.net.Socket
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Collections
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 sealed class Route(val label: String) {
     object Direct : Route("direct")
@@ -33,12 +37,33 @@ sealed class Route(val label: String) {
             val isSocks = socks || scheme.startsWith("socks")
             val auth = if (s.contains('@')) s.substringBeforeLast('@') else null
             val hostPort = s.substringAfterLast('@').trimEnd('/')
-            val host = hostPort.substringBeforeLast(':').trim('[', ']')
-            val port = hostPort.substringAfterLast(':', "").toIntOrNull() ?: if (isSocks) 1080 else 8080
+            val (host, portText) = splitHostPort(hostPort) ?: return null
+            val port = portText?.toIntOrNull()?.takeIf { it in 1..65535 } ?: if (isSocks) 1080 else 8080
             if (host.isEmpty()) return null
             val user = auth?.substringBefore(':')
             val pass = auth?.substringAfter(':', "")
             return if (isSocks) Socks(host, port, user, pass) else Http(host, port, user, pass)
+        }
+
+        private fun splitHostPort(value: String): Pair<String, String?>? {
+            if (value.startsWith("[")) {
+                val end = value.indexOf(']')
+                if (end <= 1) return null
+                val host = value.substring(1, end)
+                val tail = value.substring(end + 1)
+                val port = when {
+                    tail.isEmpty() -> null
+                    tail.startsWith(":") -> tail.substring(1)
+                    else -> return null
+                }
+                return host to port
+            }
+            val first = value.indexOf(':')
+            val last = value.lastIndexOf(':')
+            if (first >= 0 && first == last) {
+                return value.substring(0, first) to value.substring(first + 1)
+            }
+            return value to null
         }
 
         fun randomCredential(): String {
@@ -114,8 +139,9 @@ sealed class Route(val label: String) {
                 1 -> 4
                 4 -> 16
                 3 -> input.read()
-                else -> 0
+                else -> -1
             }
+            if (skip < 0) { s.close(); error("invalid SOCKS5 address") }
             readFully(input, ByteArray(skip + 2))
             s.soTimeout = 0
             return s
@@ -134,7 +160,9 @@ sealed class Route(val label: String) {
 
 class Gate {
     private var server: ServerSocket? = null
-    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "gate").apply { isDaemon = true } }
+    private val pool = ThreadPoolExecutor(0, 64, 60L, TimeUnit.SECONDS, SynchronousQueue<Runnable>(), object : ThreadFactory {
+        override fun newThread(r: Runnable): Thread = Thread(r, "gate").apply { isDaemon = true }
+    })
     private val live: MutableSet<Socket> = Collections.synchronizedSet(HashSet())
     private val lock = Object()
 
@@ -154,7 +182,11 @@ class Gate {
         pool.execute {
             while (!s.isClosed) {
                 val c = runCatching { s.accept() }.getOrNull() ?: continue
-                pool.execute { handle(c) }
+                try {
+                    pool.execute { handle(c) }
+                } catch (_: RejectedExecutionException) {
+                    runCatching { c.close() }
+                }
             }
         }
         return s.localPort
@@ -227,7 +259,8 @@ class Gate {
                 val port = if (url.port > 0) url.port else 80
                 val path = (url.rawPath?.ifEmpty { "/" } ?: "/") + (url.rawQuery?.let { "?$it" } ?: "")
                 val rest = head.substringAfter("\r\n")
-                val cleaned = rest.lineSequence().filterNot { it.startsWith("Proxy-", true) }.joinToString("\r\n")
+                val cleaned = rest.split("\r\n").filterNot { it.startsWith("Proxy-", true) }.joinToString("\r\n")
+                    .let { if (it.endsWith("\r\n\r\n")) it else it.trimEnd('\r', '\n') + "\r\n\r\n" }
                 upstream = if (r is Route.Http) {
                     Socket().apply { connect(InetSocketAddress(r.host, r.port), 20_000) }
                 } else {

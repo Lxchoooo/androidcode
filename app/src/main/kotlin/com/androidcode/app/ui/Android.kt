@@ -125,16 +125,16 @@ fun NetworkBar(brain: Brain) {
             ) {
                 Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onErrorContainer)
-                    Text("Working… Stop", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onErrorContainer,
+                    Text("Trabajando… Detener", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(start = 6.dp))
                 }
-            } else Chip("Change IP", false, Icons.Outlined.Sync) { brain.changeIp() }
-            Chip("Auto-rotate", brain.prefs.autoRotate, Icons.Outlined.Autorenew) {
+            } else Chip("Cambiar IP", false, Icons.Outlined.Sync) { brain.changeIp() }
+            Chip("Rotación automática", brain.prefs.autoRotate, Icons.Outlined.Autorenew) {
                 brain.setAutoRotate(!brain.prefs.autoRotate)
             }
             val v = brain.profilesVersion
             Chip("Auto JB", remember(v) { brain.autoJb.on }, Icons.Outlined.Description) { brain.setAutoJb(!brain.autoJb.on) }
-            Chip("Status", false) { brain.screens.add("network") }
+            Chip("Estado", false) { brain.screens.add("network") }
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, top = 2.dp)) {
             if (inf.working) CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp)
@@ -142,7 +142,7 @@ fun NetworkBar(brain: Brain) {
             Text(com.androidcode.app.data.Privacy.mask(raw, showIp),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp).weight(1f, fill = false))
-            if (com.androidcode.app.data.Privacy.has(raw)) Text(if (showIp) "Hide" else "Show",
+            if (com.androidcode.app.data.Privacy.has(raw)) Text(if (showIp) "Ocultar" else "Mostrar",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(6.dp)).clickable { brain.showIp = !showIp }
                     .padding(horizontal = 4.dp, vertical = 1.dp))
@@ -181,7 +181,7 @@ private fun ListEditor(title: String, hint: String, values: List<String>, onSave
     OutlinedTextField(text, { text = it }, minLines = 2, maxLines = 8, placeholder = { Text(hint) },
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp))
     TextButton({ onSave(text.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()) }, Modifier.padding(start = 12.dp)) {
-        Text("Save")
+        Text("Guardar")
     }
 }
 
@@ -189,30 +189,30 @@ private fun ListEditor(title: String, hint: String, values: List<String>, onSave
 fun NetworkScreen(brain: Brain, back: () -> Unit) {
     val inf = brain.infinite
     val clipboard = LocalClipboardManager.current
-    Page("Network and IP changer", back) { mod ->
+    Page("Red y cambiador de IP", back) { mod ->
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()) {
-            Section("Now")
+            Section("Ahora")
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Mode: ${Infinite.label(inf.mode)} · route: ${Infinite.label(inf.active)}", fontWeight = FontWeight.SemiBold)
+                Text("Modo: ${Infinite.label(inf.mode)} · ruta: ${Infinite.label(inf.active)}", fontWeight = FontWeight.SemiBold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Exit IP: ${inf.ip?.let { com.androidcode.app.data.Privacy.mask(it, brain.showIp) } ?: "unknown"}")
-                    if (inf.ip != null) Text(if (brain.showIp) "Hide" else "Show", color = MaterialTheme.colorScheme.primary,
+                    Text("IP de salida: ${inf.ip?.let { com.androidcode.app.data.Privacy.mask(it, brain.showIp) } ?: "desconocida"}")
+                    if (inf.ip != null) Text(if (brain.showIp) "Ocultar" else "Mostrar", color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(6.dp)).clickable { brain.showIp = !brain.showIp }
                             .padding(horizontal = 4.dp, vertical = 2.dp))
                 }
                 Text(com.androidcode.app.data.Privacy.mask(inf.status, brain.showIp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({ brain.changeIp() }, enabled = !inf.working) { Text("Change IP") }
-                    OutlinedButton({ brain.setMode(inf.mode) }, enabled = !inf.working) { Text("Reconnect") }
+                    OutlinedButton({ brain.changeIp() }, enabled = !inf.working) { Text("Cambiar IP") }
+                    OutlinedButton({ brain.setMode(inf.mode) }, enabled = !inf.working) { Text("Reconectar") }
                     if (inf.working) androidx.compose.material3.FilledTonalButton({ brain.stopNetwork() },
                         colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
                             containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
-                    ) { Text("Stop") }
+                    ) { Text("Detener") }
                 }
             }
 
-            Section("Mode")
+            Section("Modo")
             for (m in Infinite.modes) Row(Modifier.fillMaxWidth().clickable { brain.setMode(m) }.padding(horizontal = 12.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(inf.mode == m, { brain.setMode(m) })
@@ -222,50 +222,64 @@ fun NetworkScreen(brain: Brain, back: () -> Unit) {
                 }
             }
 
-            Section("Free limit")
-            SwitchRow("Auto-rotate", "After a free-model limit, try new IPs on a hidden test chat until one answers, then resume the chat",
+            Section("Límite gratuito")
+            SwitchRow("Rotación automática", "Tras alcanzar el límite de un modelo gratuito, prueba nuevas IP en un chat de prueba oculto hasta que una responda y luego reanuda el chat",
                 brain.prefs.autoRotate) { v -> brain.update { it.copy(autoRotate = v) } }
-            Text("Attempts: ${brain.prefs.attempts}", modifier = Modifier.padding(horizontal = 24.dp))
+            SwitchRow("Compactar si el límite vuelve al instante", "Si reanudar el chat en una IP nueva agota el límite de inmediato, compacta el historial del chat y lo vuelve a intentar. Como máximo una vez cada 5 minutos por chat",
+                brain.prefs.autoCompact) { v -> brain.update { it.copy(autoCompact = v) } }
+            if (brain.prefs.autoCompact) {
+                val minTokens = brain.prefs.compactMinTokens
+                Text(if (minTokens <= 1) "Compactar desde: cualquier contexto" else "Compactar desde: ${minTokens / 1000} k tokens",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (n in listOf(1, 25_000, 50_000, 100_000, 200_000)) FilterChip(minTokens == n,
+                        { brain.update { it.copy(compactMinTokens = n) } },
+                        label = { Text(if (n <= 1) "Cualquiera" else "${n / 1000} k") })
+                }
+            }
+            Text("Intentos: ${brain.prefs.attempts}", modifier = Modifier.padding(horizontal = 24.dp))
             Slider(brain.prefs.attempts.toFloat(), { v -> brain.update { it.copy(attempts = v.toInt()) } }, valueRange = 15f..50f,
                 modifier = Modifier.padding(horizontal = 20.dp))
 
-            Section("Routes")
-            ListEditor("Your HTTP proxies", "host:port or user:pass@host:port, one per line", brain.prefs.proxies) { l ->
+            Section("Rutas")
+            ListEditor("Tus proxies HTTP", "host:puerto o usuario:clave@host:puerto, uno por línea", brain.prefs.proxies) { l ->
                 brain.update { it.copy(proxies = l) }
             }
-            ListEditor("SOCKS5 servers", "socks5://user:pass@host:port, one per line", brain.prefs.socks) { l ->
+            ListEditor("Servidores SOCKS5", "socks5://usuario:clave@host:puerto, uno por línea", brain.prefs.socks) { l ->
                 brain.update { it.copy(socks = l) }
             }
             var listUrl by remember { mutableStateOf(brain.prefs.proxyListUrl) }
-            OutlinedTextField(listUrl, { listUrl = it.trim() }, singleLine = true, label = { Text("Free proxy list URL") },
+            OutlinedTextField(listUrl, { listUrl = it.trim() }, singleLine = true, label = { Text("URL de la lista de proxies gratuitos") },
                 placeholder = { Text(Infinite.DEFAULT_LIST, maxLines = 1) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
             var torHost by remember { mutableStateOf(brain.prefs.torHost) }
             var torPort by remember { mutableStateOf(brain.prefs.torPort.toString()) }
             Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(torHost, { torHost = it.trim() }, singleLine = true, label = { Text("Tor host") }, modifier = Modifier.weight(2f))
-                OutlinedTextField(torPort, { torPort = it.filter(Char::isDigit) }, singleLine = true, label = { Text("Port") }, modifier = Modifier.weight(1f))
+                OutlinedTextField(torHost, { torHost = it.trim() }, singleLine = true, label = { Text("Host de Tor") }, modifier = Modifier.weight(2f))
+                OutlinedTextField(torPort, { torPort = it.filter(Char::isDigit) }, singleLine = true, label = { Text("Puerto") }, modifier = Modifier.weight(1f))
             }
             TextButton({
                 brain.update { it.copy(proxyListUrl = if (listUrl.startsWith("http")) listUrl else "", torHost = torHost.ifBlank { "127.0.0.1" },
                     torPort = torPort.toIntOrNull() ?: 9050) }
-            }, Modifier.padding(start = 12.dp)) { Text("Save") }
-            Note("Tor works with Orbot (SOCKS 9050) or with Termux, where AndroidCode installs and starts tor by itself. WARP asks for Android's VPN permission once and only tunnels AndroidCode.")
+            }, Modifier.padding(start = 12.dp)) { Text("Guardar") }
+            Note("Tor funciona con Orbot (SOCKS 9050) o con Termux, donde AndroidCode instala e inicia tor por su cuenta. WARP pide una vez el permiso de VPN de Android y solo canaliza AndroidCode.")
 
-            Section("Used IPs")
+            Section("IP usadas")
             val used = remember(inf.ip) { inf.usedIps().take(30) }
-            if (used.isEmpty()) Note("None yet")
+            if (used.isEmpty()) Note("Ninguna aún")
             for (u in used) Text(com.androidcode.app.data.Privacy.mask(u, brain.showIp), fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 24.dp))
-            TextButton({ inf.clearHistory() }, Modifier.padding(start = 12.dp)) { Text("Forget used IPs") }
+            TextButton({ inf.clearHistory() }, Modifier.padding(start = 12.dp)) { Text("Olvidar IP usadas") }
 
-            Section("Recent status")
+            Section("Estado reciente")
             SelectionContainer {
                 Column(Modifier.padding(horizontal = 24.dp)) {
                     for (n in inf.notes) Text(com.androidcode.app.data.Privacy.mask(n, brain.showIp), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                 }
             }
             TextButton({ clipboard.setText(AnnotatedString(com.androidcode.app.data.Privacy.mask(inf.notes.joinToString("\n"), brain.showIp))) }, Modifier.padding(start = 12.dp)) {
-                Text("Copy diagnostics")
+                Text("Copiar diagnóstico")
             }
             Spacer(Modifier.height(32.dp))
         }
@@ -293,14 +307,14 @@ fun AndroidScreen(brain: Brain, back: () -> Unit) {
         if (android.os.Build.VERSION.SDK_INT >= 37) add("android.permission.ACCESS_LOCAL_NETWORK")
     }
     val missingAdbPermissions = adbPermissions.filter { context.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
-    Page("Termux, root and ADB", back) { mod ->
+    Page("Termux, root y ADB", back) { mod ->
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()) {
             Section("Termux")
             val t = brain.termux
             Note(when {
-                !t.installed -> "Termux is not installed. Install it from F-Droid or GitHub (not Google Play)."
-                !t.permitted -> "Termux is installed. Grant AndroidCode the \"Run commands in Termux environment\" permission."
-                else -> "Connected. The model can run commands in Termux with the termux_run tool."
+                !t.installed -> "Termux no está instalado. Instálalo desde F-Droid o GitHub (no desde Google Play)."
+                !t.permitted -> "Termux está instalado. Concede a AndroidCode el permiso \"Ejecutar comandos en el entorno de Termux\"."
+                else -> "Conectado. El modelo puede ejecutar comandos en Termux con la herramienta termux_run."
             })
             var permitted by remember { mutableStateOf(t.permitted) }
             val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -310,39 +324,39 @@ fun AndroidScreen(brain: Brain, back: () -> Unit) {
                 }
             }
             if (t.installed && !permitted) TextButton({ ask.launch(Termux.PERMISSION) }, Modifier.padding(start = 12.dp)) {
-                Text("Allow AndroidCode to run commands in Termux")
+                Text("Permitir que AndroidCode ejecute comandos en Termux")
             }
             if (t.installed) {
-                Note("Once, in Termux, allow other apps to run commands. Copy this line, paste it into Termux and press enter:")
+                Note("Una vez, en Termux, permite que otras apps ejecuten comandos. Copia esta línea, pégala en Termux y pulsa enter:")
                 SelectionContainer {
                     Text(Termux.SETUP, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
                 }
                 Row(Modifier.padding(horizontal = 12.dp)) {
-                    TextButton({ clipboard.setText(AnnotatedString(Termux.SETUP)) }) { Text("Copy") }
-                    TextButton({ t.open() }) { Text("Open Termux") }
+                    TextButton({ clipboard.setText(AnnotatedString(Termux.SETUP)) }) { Text("Copiar") }
+                    TextButton({ t.open() }) { Text("Abrir Termux") }
                 }
             }
-            SwitchRow("Termux tools for the model", "termux_run and termux_open", brain.prefs.termuxTools) { v ->
+            SwitchRow("Herramientas de Termux para el modelo", "termux_run and termux_open", brain.prefs.termuxTools) { v ->
                 brain.update { it.copy(termuxTools = v) }
             }
 
             Section("Root")
             Note(when (brain.rootGranted) {
-                true -> "Root is granted. The model can use root_run, and Airplane and Mobile data IP modes work."
-                false -> "No root access. On a rooted phone, allow AndroidCode in Magisk, KernelSU or APatch."
-                null -> "Checking…"
+                true -> "Root concedido. El modelo puede usar root_run, y los modos de IP Avión y Datos móviles funcionan."
+                false -> "Sin acceso root. En un teléfono rooteado, permite AndroidCode en Magisk, KernelSU o APatch."
+                null -> "Comprobando…"
             })
-            TextButton({ brain.recheckRoot() }, Modifier.padding(start = 12.dp)) { Text("Ask for root again") }
-            SwitchRow("Root tools for the model", "root_run", brain.prefs.rootTools) { v -> brain.update { it.copy(rootTools = v) } }
-            SwitchRow("Run every agent command as root",
-                "opencode's shell becomes su. Powerful and dangerous. Takes effect after restarting opencode", brain.prefs.rootShell) { v ->
+            TextButton({ brain.recheckRoot() }, Modifier.padding(start = 12.dp)) { Text("Pedir root de nuevo") }
+            SwitchRow("Herramientas de root para el modelo", "root_run", brain.prefs.rootTools) { v -> brain.update { it.copy(rootTools = v) } }
+            SwitchRow("Ejecutar todos los comandos del agente como root",
+                "El terminal de opencode se convierte en su. Potente y peligroso. Surte efecto al reiniciar opencode", brain.prefs.rootShell) { v ->
                 brain.update { it.copy(rootShell = v) }
             }
-            if (brain.prefs.rootShell) TextButton({ brain.restart() }, Modifier.padding(start = 12.dp)) { Text("Restart opencode now") }
+            if (brain.prefs.rootShell) TextButton({ brain.restart() }, Modifier.padding(start = 12.dp)) { Text("Reiniciar opencode ahora") }
 
             Section("ADB")
-            Note("Choose how AndroidCode gets ADB permission.")
+            Note("Elige cómo obtiene AndroidCode el permiso de ADB.")
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                 val sources = listOf("shizuku" to "Shizuku", "manual" to "Manual")
                 sources.forEachIndexed { i, (v, label) ->
@@ -352,7 +366,7 @@ fun AndroidScreen(brain: Brain, back: () -> Unit) {
                     }, shape = SegmentedButtonDefaults.itemShape(i, sources.size)) { Text(label) }
                 }
             }
-            SwitchRow("ADB tools for the model", "adb_run. Root is preferred when root is available", brain.prefs.adbTools) { v ->
+            SwitchRow("Herramientas de ADB para el modelo", "adb_run. Se prefiere root cuando está disponible", brain.prefs.adbTools) { v ->
                 brain.update { it.copy(adbTools = v) }
             }
             if (brain.prefs.adbSource == "shizuku") ShizukuPanel()
@@ -360,25 +374,25 @@ fun AndroidScreen(brain: Brain, back: () -> Unit) {
                 val adb = brain.adb
                 Note(when {
                     adb.connecting -> adb.status
-                    adb.connected -> "Connected through ${if (adb.mode == "wireless") "wireless debugging" else "USB or TCP"} at ${adb.host}:${adb.port}."
+                    adb.connected -> "Conectado mediante ${if (adb.mode == "wireless") "depuración inalámbrica" else "USB o TCP"} en ${adb.host}:${adb.port}."
                     else -> adb.status
                 })
                 Row(Modifier.padding(horizontal = 12.dp)) {
                     OutlinedButton({ brain.adbConnect() }, enabled = !adb.connecting) {
-                        Text(if (adb.connected) "Reconnect" else "Connect")
+                        Text(if (adb.connected) "Reconectar" else "Conectar")
                     }
-                    if (adb.connected) TextButton({ brain.adbDisconnect() }) { Text("Disconnect") }
-                    TextButton({ brain.startAdbAutoPair() }, enabled = !pairing && !adb.connecting) { Text("Auto pair") }
+                    if (adb.connected) TextButton({ brain.adbDisconnect() }) { Text("Desconectar") }
+                    TextButton({ brain.startAdbAutoPair() }, enabled = !pairing && !adb.connecting) { Text("Emparejar automáticamente") }
                 }
-                SwitchRow("Auto-connect ADB", "On app start and when you return, connect through wireless debugging or 127.0.0.1:5555",
+                SwitchRow("Conectar ADB automáticamente", "Al iniciar la app y al volver, conéctate mediante depuración inalámbrica o 127.0.0.1:5555",
                     brain.prefs.adbAutoConnect) { v -> brain.update { it.copy(adbAutoConnect = v) } }
                 if (missingAdbPermissions.isNotEmpty()) TextButton({
                     adbPermissionLauncher.launch(missingAdbPermissions.toTypedArray())
-                }, Modifier.padding(start = 12.dp)) { Text("Allow local network and nearby devices for ADB discovery") }
-                Note("Wireless debugging: turn on Developer options > Wireless debugging, tap Pair device with pairing code, enter the 6-digit code below and tap Pair. Keep the phone on Wi-Fi. AndroidCode finds the ports with mDNS and connects automatically.")
+                }, Modifier.padding(start = 12.dp)) { Text("Permitir red local y dispositivos cercanos para detectar ADB") }
+                Note("Depuración inalámbrica: activa Opciones de desarrollador > Depuración inalámbrica, toca Emparejar dispositivo con código de emparejamiento, escribe el código de 6 dígitos de abajo y toca Emparejar. Mantén el teléfono en Wi-Fi. AndroidCode encuentra los puertos con mDNS y se conecta automáticamente.")
                 Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(pairCode, { pairCode = it.filter(Char::isDigit).take(6) }, singleLine = true,
-                        label = { Text("6-digit pairing code") }, modifier = Modifier.weight(1f))
+                        label = { Text("Código de emparejamiento de 6 dígitos") }, modifier = Modifier.weight(1f))
                     OutlinedButton({
                         pairing = true
                         scope.launch {
@@ -388,55 +402,55 @@ fun AndroidScreen(brain: Brain, back: () -> Unit) {
                             pairing = false
                             if (ok) pairCode = ""
                         }
-                    }, enabled = !pairing && pairCode.length == 6) { Text(if (pairing) "Pairing…" else "Pair") }
+                    }, enabled = !pairing && pairCode.length == 6) { Text(if (pairing) "Emparejando…" else "Emparejar") }
                 }
                 Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(pairHost, { pairHost = it.trim() }, singleLine = true,
-                        label = { Text("Pairing host (optional)") }, modifier = Modifier.weight(2f))
+                        label = { Text("Host de emparejamiento (opcional)") }, modifier = Modifier.weight(2f))
                     OutlinedTextField(pairPort, { pairPort = it.filter(Char::isDigit) }, singleLine = true,
-                        label = { Text("Port") }, modifier = Modifier.weight(1f))
+                        label = { Text("Puerto") }, modifier = Modifier.weight(1f))
                 }
-                Note("Auto pair opens Developer options, taps Wireless debugging and Pair device with pairing code, reads the code and connects. It uses the AndroidCode ADB pairing accessibility service, which only reads Settings while pairing. If it is off, turn it on in Accessibility settings and tap Auto pair again.")
-                Note("USB debugging: connect the phone by USB with USB debugging on, then run this command on the computer once:")
+                Note("Emparejar automáticamente abre Opciones de desarrollador, toca Depuración inalámbrica y Emparejar dispositivo con código de emparejamiento, lee el código y se conecta. Usa el servicio de accesibilidad de emparejamiento ADB de AndroidCode, que solo lee Ajustes durante el emparejamiento. Si está desactivado, actívalo en los ajustes de Accesibilidad y toca Emparejar automáticamente de nuevo.")
+                Note("Depuración USB: conecta el teléfono por USB con la depuración USB activada y luego ejecuta este comando una vez en la computadora:")
                 SelectionContainer {
                     Text("adb tcpip 5555", fontFamily = FontFamily.Monospace, fontSize = 13.sp,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
                 }
                 Row(Modifier.padding(horizontal = 12.dp)) {
-                    TextButton({ clipboard.setText(AnnotatedString("adb tcpip 5555")) }) { Text("Copy command") }
-                    TextButton({ com.androidcode.app.adb.AdbPairingService.openDeveloperSettings(context) }) { Text("Developer options") }
+                    TextButton({ clipboard.setText(AnnotatedString("adb tcpip 5555")) }) { Text("Copiar comando") }
+                    TextButton({ com.androidcode.app.adb.AdbPairingService.openDeveloperSettings(context) }) { Text("Opciones de desarrollador") }
                 }
-                Note("Then tap Connect. 127.0.0.1:5555 stays open until reboot. If the phone shows Allow USB debugging, accept it.")
+                Note("Luego toca Conectar. 127.0.0.1:5555 permanece abierto hasta reiniciar. Si el teléfono muestra Permitir depuración USB, acéptalo.")
                 Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(adbHost, { adbHost = it.trim() }, singleLine = true,
                         label = { Text("Host") }, modifier = Modifier.weight(2f))
                     OutlinedTextField(adbPort, { adbPort = it.filter(Char::isDigit) }, singleLine = true,
-                        label = { Text("Port") }, modifier = Modifier.weight(1f))
+                        label = { Text("Puerto") }, modifier = Modifier.weight(1f))
                 }
                 TextButton({
                     val h = adbHost.ifBlank { "127.0.0.1" }
                     val p = adbPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 5555
                     brain.update { it.copy(adbHost = h, adbPort = p) }
                     brain.adbConnect(h, p)
-                }, Modifier.padding(start = 12.dp)) { Text("Connect to this address") }
+                }, Modifier.padding(start = 12.dp)) { Text("Conectar a esta dirección") }
             }
 
-            Section("Console")
+            Section("Consola")
             OutlinedTextField(command, { command = it }, minLines = 1, maxLines = 4, textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp))
             Row(Modifier.padding(horizontal = 12.dp)) {
                 TextButton({
                     running = true
                     scope.launch { output = t.run(command, brain.folder().absolutePath).text(); running = false }
-                }, enabled = !running && t.installed) { Text("Run in Termux") }
+                }, enabled = !running && t.installed) { Text("Ejecutar en Termux") }
                 TextButton({
                     running = true
                     scope.launch { output = com.androidcode.app.shell.Root.run(command, brain.folder().absolutePath).text(); running = false }
-                }, enabled = !running && brain.rootGranted == true) { Text("Run as root") }
+                }, enabled = !running && brain.rootGranted == true) { Text("Ejecutar como root") }
                 TextButton({
                     running = true
                     scope.launch { output = brain.adbRun(command, brain.folder().absolutePath).text(); running = false }
-                }, enabled = !running) { Text("Run with ADB") }
+                }, enabled = !running) { Text("Ejecutar con ADB") }
             }
             if (running) CircularProgressIndicator(Modifier.padding(horizontal = 24.dp).size(20.dp), strokeWidth = 2.dp)
             output?.let {
@@ -452,15 +466,15 @@ fun AndroidScreen(brain: Brain, back: () -> Unit) {
 @Composable
 fun ProfilesScreen(brain: Brain, back: () -> Unit) {
     var tab by remember { mutableStateOf(0) }
-    Page("Auto JB and presets", back) { mod ->
+    Page("Auto JB y preajustes", back) { mod ->
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()) {
             Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(tab == 0, { tab = 0 }, label = { Text("Auto JB") })
-                FilterChip(tab == 1, { tab = 1 }, label = { Text("Prompt presets") })
+                FilterChip(tab == 1, { tab = 1 }, label = { Text("Preajustes de prompt") })
             }
             val v = brain.profilesVersion
             if (tab == 0) {
-                Note("Auto JB adds an extra set of project instructions (a custom AGENTS.md profile) to every chat, apart from your own AGENTS.md. Turning it off sends nothing. Drop .md files into ${brain.autoJb.customDir.absolutePath} to add your own.")
+                Note("Auto JB añade un conjunto extra de instrucciones de proyecto (un perfil personalizado de AGENTS.md) a cada chat, aparte de tu propio AGENTS.md. Desactivarlo no envía nada. Coloca archivos .md en ${brain.autoJb.customDir.absolutePath} para agregar los tuyos.")
                 ProfileEditor(
                     on = remember(v) { brain.autoJb.on }, onToggle = brain::setAutoJb,
                     list = remember(v) { brain.autoJb.all() }, active = remember(v) { brain.autoJb.active },
@@ -468,7 +482,7 @@ fun ProfilesScreen(brain: Brain, back: () -> Unit) {
                     removable = brain.autoJb::removable,
                 )
             } else {
-                Note("The active preset is sent ahead of every message as a system instruction and stays out of the chat, on any provider.")
+                Note("El preajuste activo se envía antes de cada mensaje como instrucción de sistema y no aparece en el chat, con cualquier proveedor.")
                 ProfileEditor(
                     on = remember(v) { brain.presets.on }, onToggle = brain::setPreset,
                     list = remember(v) { brain.presets.all() }, active = remember(v) { brain.presets.active },
@@ -492,27 +506,27 @@ private fun ProfileEditor(
     remove: (String) -> Unit,
     removable: (Profile) -> Boolean,
 ) {
-    SwitchRow("Enabled", null, on, onToggle)
+    SwitchRow("Activado", null, on, onToggle)
     for (p in list) Row(Modifier.fillMaxWidth().clickable { pick(p.name) }.padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         RadioButton(p.name == active, { pick(p.name) })
         Column(Modifier.weight(1f)) {
-            Text(p.name)
-            Text(when (p.source) { "default" -> "Default"; "bundled" -> "Bundled"; "file" -> "Your file"; else -> "Saved" } +
+            Text(if (p.name == "Predeterminado") "Predeterminado" else p.name)
+            Text(when (p.source) { "default" -> "Predeterminado"; "bundled" -> "Incluido"; "file" -> "Tu archivo"; else -> "Guardado" } +
                 " · " + p.content.lines().firstOrNull { it.isNotBlank() }.orEmpty().take(60),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
-        if (removable(p)) TextButton({ remove(p.name) }) { Text("Remove") }
+        if (removable(p)) TextButton({ remove(p.name) }) { Text("Quitar") }
     }
     val current = list.firstOrNull { it.name == active }
     var name by remember(active) { mutableStateOf(if (current?.source == "saved") active else "") }
     var text by remember(active) { mutableStateOf(current?.content.orEmpty()) }
-    Section("Edit")
-    OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Preset name") },
+    Section("Editar")
+    OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Nombre del preajuste") },
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp))
-    OutlinedTextField(text, { text = it }, minLines = 5, maxLines = 16, label = { Text("Instructions") },
+    OutlinedTextField(text, { text = it }, minLines = 5, maxLines = 16, label = { Text("Instrucciones") },
         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
-    TextButton({ save(name.ifBlank { "My preset" }, text) }, Modifier.padding(start = 12.dp)) { Text("Save preset") }
+    TextButton({ save(name.ifBlank { "Mi preajuste" }, text) }, Modifier.padding(start = 12.dp)) { Text("Guardar preajuste") }
 }
 
 @Composable
@@ -523,33 +537,33 @@ fun EngineScreen(brain: Brain, back: () -> Unit) {
     var url by remember { mutableStateOf(brain.prefs.externalUrl) }
     var pass by remember { mutableStateOf(brain.prefs.externalPassword) }
     LaunchedEffect(Unit) { versions = runCatching { Installer.available() }.getOrDefault(emptyList()) }
-    Page("opencode engine", back) { mod ->
+    Page("Motor de opencode", back) { mod ->
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()) {
-            Section("Built-in")
-            Note("AndroidCode runs the official opencode build for linux-arm64-musl from npm through a bundled musl loader. Installed: ${brain.engineVersion ?: "none"}.")
-            OutlinedTextField(version, { version = it.trim() }, singleLine = true, label = { Text("Version") },
+            Section("Integrado")
+            Note("AndroidCode ejecuta la versión oficial de opencode para linux-arm64-musl desde npm mediante un cargador musl incluido. Instalada: ${brain.engineVersion ?: "ninguna"}.")
+            OutlinedTextField(version, { version = it.trim() }, singleLine = true, label = { Text("Versión") },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp))
             if (versions.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (v in versions.take(10)) FilterChip(v == version, { version = v }, label = { Text(v) })
             }
-            Note("AndroidCode talks to opencode's 2.x HTTP API. ${Installer.DEFAULT_VERSION} is the tested version.")
+            Note("AndroidCode se comunica con la API HTTP 2.x de opencode. ${Installer.DEFAULT_VERSION} es la versión probada.")
             TextButton({ brain.reinstallEngine(version) }, enabled = !brain.installing, modifier = Modifier.padding(start = 12.dp)) {
-                Text("Download and use this version")
+                Text("Descargar y usar esta versión")
             }
 
-            Section("External server")
-            Note("Connect to an opencode server that runs elsewhere, for example inside Termux (opencode serve --port 4096) or on a computer. Leave empty to use the built-in engine.")
+            Section("Servidor externo")
+            Note("Conéctate a un servidor opencode que se ejecute en otro lugar, por ejemplo dentro de Termux (opencode serve --port 4096) o en una computadora. Déjalo vacío para usar el motor integrado.")
             OutlinedTextField(url, { url = it.trim() }, singleLine = true, label = { Text("URL") },
                 placeholder = { Text("http://127.0.0.1:4096") }, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp))
-            OutlinedTextField(pass, { pass = it }, singleLine = true, label = { Text("Password (OPENCODE_PASSWORD)") },
+            OutlinedTextField(pass, { pass = it }, singleLine = true, label = { Text("Contraseña (OPENCODE_PASSWORD)") },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp))
             Row(Modifier.padding(horizontal = 12.dp)) {
-                TextButton({ brain.update { it.copy(externalUrl = url, externalPassword = pass) }; brain.restart() }) { Text("Save and connect") }
+                TextButton({ brain.update { it.copy(externalUrl = url, externalPassword = pass) }; brain.restart() }) { Text("Guardar y conectar") }
                 if (brain.termux.installed) TextButton({
                     val port = url.substringAfterLast(':', "4096").filter(Char::isDigit).ifEmpty { "4096" }
                     brain.termux.openInTerminal("OPENCODE_PASSWORD='${pass.replace("'", "")}' opencode serve --hostname 127.0.0.1 --port $port")
-                }) { Text("Start in Termux") }
+                }) { Text("Iniciar en Termux") }
             }
             Spacer(Modifier.height(32.dp))
         }
@@ -575,28 +589,28 @@ private fun ShizukuPanel() {
                 Surface(shape = androidx.compose.foundation.shape.CircleShape, modifier = Modifier.size(10.dp),
                     color = when (state) { "granted" -> MaterialTheme.colorScheme.primary; "missing", "old", "denied" -> MaterialTheme.colorScheme.error; else -> MaterialTheme.colorScheme.outline }) {}
                 Text(when (state) {
-                    "granted" -> "Shizuku is ready"
-                    "ask" -> "Shizuku is running"
-                    "denied" -> "Shizuku permission was denied"
-                    "stopped" -> "Shizuku is not running"
-                    "missing" -> "Shizuku is not installed"
-                    "old" -> "This Shizuku is too old"
-                    else -> "Checking Shizuku…"
+                    "granted" -> "Shizuku está listo"
+                    "ask" -> "Shizuku está en ejecución"
+                    "denied" -> "Se denegó el permiso de Shizuku"
+                    "stopped" -> "Shizuku no está en ejecución"
+                    "missing" -> "Shizuku no está instalado"
+                    "old" -> "Este Shizuku es demasiado antiguo"
+                    else -> "Comprobando Shizuku…"
                 }, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 10.dp))
             }
             Text(when (state) {
-                "granted" -> "The model's adb_run and the console below run with ADB permission through Shizuku. Nothing else to set up."
-                "ask" -> "Tap Allow and accept the Shizuku prompt to let AndroidCode use it."
-                "denied" -> "Tap Allow again, or open Shizuku > Authorized apps and turn AndroidCode on."
-                "stopped" -> "Open Shizuku and start it (with wireless debugging, or with root). Then come back here."
-                "missing" -> "Shizuku gives apps ADB permission without a computer. Install it, start it, then come back here."
-                "old" -> "Update Shizuku to version 11 or newer."
+                "granted" -> "adb_run del modelo y la consola de abajo se ejecutan con permiso de ADB mediante Shizuku. No hay nada más que configurar."
+                "ask" -> "Toca Permitir y acepta el aviso de Shizuku para que AndroidCode pueda usarlo."
+                "denied" -> "Toca Permitir de nuevo, o abre Shizuku > Aplicaciones autorizadas y activa AndroidCode."
+                "stopped" -> "Abre Shizuku e inícialo (con depuración inalámbrica o con root). Luego vuelve aquí."
+                "missing" -> "Shizuku da permiso de ADB a las apps sin una computadora. Instálalo, inícialo y luego vuelve aquí."
+                "old" -> "Actualiza Shizuku a la versión 11 o posterior."
                 else -> ""
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state == "ask" || state == "denied") androidx.compose.material3.FilledTonalButton({ S.request() }) { Text("Allow") }
-                if (state != "granted") OutlinedButton({ S.open(context) }) { Text(if (state == "missing") "Get Shizuku" else "Open Shizuku") }
-                if (state == "granted") TextButton({ S.refresh(context) }) { Text("Check again") }
+                if (state == "ask" || state == "denied") androidx.compose.material3.FilledTonalButton({ S.request() }) { Text("Permitir") }
+                if (state != "granted") OutlinedButton({ S.open(context) }) { Text(if (state == "missing") "Obtener Shizuku" else "Abrir Shizuku") }
+                if (state == "granted") TextButton({ S.refresh(context) }) { Text("Comprobar de nuevo") }
             }
         }
     }

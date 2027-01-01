@@ -10,6 +10,7 @@ import java.net.ServerSocket
 import java.net.URL
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 
 class Engine(private val context: Context) {
     private var process: Process? = null
@@ -58,11 +59,11 @@ class Engine(private val context: Context) {
                 if (ping()) return@withContext
                 delay(500)
             }
-            error("The external opencode server at $base does not answer")
+            error("El servidor opencode externo en $base no responde")
         }
         if (process?.isAlive == true) return@withContext
         val bin = Installer.binary(context)
-        if (!bin.exists()) error("The opencode engine is not installed yet")
+        if (!bin.exists()) error("El motor de opencode aún no está instalado")
         Installer.linkLibs(context)
         port = ServerSocket(0).use { it.localPort }
         for (d in listOf(home, workspace, tmp, config)) d.mkdirs()
@@ -75,11 +76,17 @@ class Engine(private val context: Context) {
         process = pb.start()
         val deadline = System.currentTimeMillis() + 90_000
         while (System.currentTimeMillis() < deadline) {
-            if (process?.isAlive != true) error("opencode stopped: " + log.readText().takeLast(1500))
+            if (process?.isAlive != true) {
+                val tail = runCatching { log.readText() }.getOrDefault("").takeLast(1500)
+                stop()
+                error("opencode se detuvo: $tail")
+            }
             if (ping()) return@withContext
             delay(250)
         }
-        error("opencode did not start in time: " + log.readText().takeLast(1500))
+        val tail = runCatching { log.readText() }.getOrDefault("").takeLast(1500)
+        stop()
+        error("opencode no se inició a tiempo: $tail")
     }
 
     private fun ping(): Boolean = runCatching {
@@ -96,7 +103,15 @@ class Engine(private val context: Context) {
     }
 
     fun stop() {
-        process?.destroy()
+        val p = process ?: return
         process = null
+        runCatching { p.destroy() }
+        if (!runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+            runCatching { p.destroyForcibly() }
+            runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }
+        }
+        runCatching { p.inputStream.close() }
+        runCatching { p.errorStream.close() }
+        runCatching { p.outputStream.close() }
     }
 }

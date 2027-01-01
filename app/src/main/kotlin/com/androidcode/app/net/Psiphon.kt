@@ -1,17 +1,23 @@
 package com.androidcode.app.net
 
 import android.content.Context
+import com.androidcode.app.data.writeTextAtomic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.TimeUnit
 
 class Psiphon(private val context: Context) {
-    val httpPort = 18121
+    @Volatile
+    var httpPort = 0
+        private set
     private var process: Process? = null
     private val dataDir get() = File(context.filesDir, "psiphon-data")
     private val configFile get() = File(context.filesDir, "psiphon.config.json")
@@ -21,10 +27,17 @@ class Psiphon(private val context: Context) {
 
     fun running(): Boolean = process?.isAlive == true
 
-    fun proxyReachable(): Boolean = runCatching {
-        Socket().use { it.connect(InetSocketAddress("127.0.0.1", httpPort), 1500) }
-        true
-    }.getOrDefault(false)
+    fun proxyReachable(): Boolean {
+        if (process?.isAlive != true || httpPort !in 1..65535) return false
+        return runCatching {
+            Socket().use { it.connect(InetSocketAddress("127.0.0.1", httpPort), 1500) }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun freePort(): Int = runCatching {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    }.getOrElse { 18121 }
 
     private fun writeConfig() {
         dataDir.mkdirs()
@@ -53,12 +66,13 @@ class Psiphon(private val context: Context) {
             .put("DisableLocalHttpProxy", false)
             .put("LocalSocksProxyPort", 0)
             .put("DisableLocalSocksProxy", true)
-        configFile.writeText(config.toString())
+        writeTextAtomic(configFile, config.toString())
     }
 
     suspend fun start() = withContext(Dispatchers.IO) {
         if (process?.isAlive == true && proxyReachable()) return@withContext
         stop()
+        httpPort = freePort()
         writeConfig()
         val exe = File(libs, "libpsiphon.so")
         if (!exe.exists()) error("psiphon-tunnel-core binary not found")
@@ -72,6 +86,7 @@ class Psiphon(private val context: Context) {
     suspend fun waitForProxy(timeoutMs: Long = 60_000): Boolean = withContext(Dispatchers.IO) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
+            if (process?.isAlive != true) return@withContext false
             if (proxyReachable()) return@withContext true
             delay(1500)
         }
@@ -79,8 +94,19 @@ class Psiphon(private val context: Context) {
     }
 
     fun stop() {
-        process?.destroy()
+        val p = process
         process = null
+        httpPort = 0
+        if (p != null) {
+            runCatching { p.destroy() }
+            if (!runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                runCatching { p.destroyForcibly() }
+                runCatching { p.waitFor(500, TimeUnit.MILLISECONDS) }
+            }
+            runCatching { p.inputStream.close() }
+            runCatching { p.errorStream.close() }
+            runCatching { p.outputStream.close() }
+        }
     }
 
     fun clearData() {

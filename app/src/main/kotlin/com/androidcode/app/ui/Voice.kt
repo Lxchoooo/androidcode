@@ -25,6 +25,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.androidcode.app.data.Prefs
+import com.androidcode.app.data.readTextLimited
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,7 +49,7 @@ object VoiceLanguages {
 
     fun name(tag: String): String {
         val l = Locale.forLanguageTag(tag)
-        val n = l.getDisplayName(Locale.ENGLISH)
+        val n = l.getDisplayName(Locale.forLanguageTag("es"))
         return n.ifBlank { tag }
     }
 
@@ -138,22 +139,22 @@ class Voice(private val context: Context, private val prefs: () -> Prefs) {
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
                     recognizer?.startListening(intent(language))
                 SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> {
-                    if (++retries > 4) fail("Voice typing could not keep listening. Tap the mic to start again")
-                    else main.postDelayed({ if (wanted) (create() ?: return@postDelayed fail("Voice typing is not available on this phone")).startListening(intent(language)) }, 350L * retries)
+                    if (++retries > 4) fail("El dictado por voz no pudo seguir escuchando. Toca el micrófono para volver a empezar")
+                    else main.postDelayed({ if (wanted) (create() ?: return@postDelayed fail("El dictado por voz no está disponible en este teléfono")).startListening(intent(language)) }, 350L * retries)
                 }
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, SpeechRecognizer.ERROR_SERVER ->
                     if (onDevice && wanted) {
                         onDevice = false
                         checked[language] = false
-                        create()?.startListening(intent(language)) ?: fail("Voice typing is not available on this phone")
+                        create()?.startListening(intent(language)) ?: fail("El dictado por voz no está disponible en este teléfono")
                     } else fail(when (code) {
                         SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-                            "${VoiceLanguages.name(language)} is not available for voice typing on this phone"
-                        else -> "Voice typing stopped (error $code)"
+                            "${VoiceLanguages.name(language)} no está disponible para el dictado por voz en este teléfono"
+                        else -> "El dictado por voz se detuvo (error $code)"
                     })
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> fail("AndroidCode needs the microphone permission")
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> fail("AndroidCode necesita el permiso del micrófono")
                 SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                    fail("${VoiceLanguages.name(language)} needs the internet on this phone, or download it for offline use")
+                    fail("${VoiceLanguages.name(language)} necesita internet en este teléfono, o descárgalo para usarlo sin conexión")
                 else -> recognizer?.startListening(intent(language))
             }
         }
@@ -166,23 +167,32 @@ class Voice(private val context: Context, private val prefs: () -> Prefs) {
         finish()
     }
 
+    private fun cancelStopTimer() {
+        stopTimer?.let { main.removeCallbacks(it) }
+        stopTimer = null
+    }
+
     private fun finish() {
         wanted = false
         listening = false
         level = 0f
+        partial = ""
+        cancelStopTimer()
     }
 
     private fun begin() {
         if (!wanted) return
         onDevice = checked[language] != false
         val r = create()
-        if (r == null) { fail("No voice typing engine is installed"); return }
+        if (r == null) { fail("No hay ningún motor de dictado por voz instalado"); return }
         listening = true
         r.startListening(intent(language))
     }
 
     fun startStandard(lang: String) {
         if (wanted) return
+        cancelStopTimer()
+        partial = ""
         error = null
         retries = 0
         language = lang
@@ -204,7 +214,7 @@ class Voice(private val context: Context, private val prefs: () -> Prefs) {
             checked[lang] = installed
             if (!installed && (match(support?.supportedOnDeviceLanguages) || match(support?.pendingOnDeviceLanguages))) {
                 runCatching { probe.triggerModelDownload(intent(lang)) }
-                error = "Downloading ${VoiceLanguages.name(lang)} for offline voice typing. Until it finishes, the online engine is used."
+                error = "Descargando ${VoiceLanguages.name(lang)} para dictado por voz sin conexión. Hasta que termine, se usa el motor en línea."
             }
             main.postDelayed({ runCatching { probe.destroy() } }, 3000)
             begin()
@@ -219,15 +229,30 @@ class Voice(private val context: Context, private val prefs: () -> Prefs) {
     }
 
     fun stopStandard() {
+        if (!wanted && !listening) return
         wanted = false
-        recognizer?.stopListening()
-        if (partial.isBlank()) finish()
+        runCatching { recognizer?.stopListening() }
+        if (partial.isBlank()) { finish(); return }
+        cancelStopTimer()
+        val timer = Runnable {
+            stopTimer = null
+            if (!wanted && listening) {
+                val heard = partial.trim()
+                finish()
+                if (heard.isNotBlank()) onFinal(heard)
+            }
+        }
+        stopTimer = timer
+        main.postDelayed(timer, 1200)
     }
 
     private var recorder: MediaRecorder? = null
     private var audio: File? = null
     private var meter: Job? = null
     private var job: Job? = null
+    private var transcribeGen = 0
+    private var transcribingFile: File? = null
+    private var stopTimer: Runnable? = null
 
     private fun ramblerFormat(): Triple<Int, Int, String> =
         if (prefs().ramblerProvider == "groq") Triple(MediaRecorder.OutputFormat.MPEG_4, MediaRecorder.AudioEncoder.AAC, "m4a")
@@ -239,7 +264,7 @@ class Voice(private val context: Context, private val prefs: () -> Prefs) {
         val p = prefs()
         val key = if (p.ramblerProvider == "groq") p.groqKey else p.geminiKey
         if (key.isBlank()) {
-            error = "Rambler needs your free ${if (p.ramblerProvider == "groq") "Groq" else "Google AI Studio"} API key. Add it in Settings > Voice typing"
+            error = "Rambler necesita tu clave de API gratuita de ${if (p.ramblerProvider == "groq") "Groq" else "Google AI Studio"}. Agrégala en Ajustes > Dictado por voz"
             return
         }
         val (format, encoder, ext) = ramblerFormat()
@@ -257,7 +282,8 @@ class Voice(private val context: Context, private val prefs: () -> Prefs) {
             r.start()
         } catch (e: Exception) {
             runCatching { r.release() }
-            error = "Could not start the microphone: ${e.message}"
+            runCatching { file.delete() }
+            error = "No se pudo iniciar el micrófono: ${e.message}"
             return
         }
         recorder = r
@@ -275,6 +301,7 @@ class Voice(private val context: Context, private val prefs: () -> Prefs) {
         val r = recorder ?: return
         val file = audio
         recorder = null
+        audio = null
         recording = false
         level = 0f
         meter?.cancel()
@@ -282,35 +309,62 @@ class Voice(private val context: Context, private val prefs: () -> Prefs) {
         runCatching { r.release() }
         if (!ok || file == null || file.length() < 1200) {
             file?.delete()
-            error = "Nothing was recorded. Hold on a moment longer and try again"
+            error = "No se grabó nada. Mantén un poco más y vuelve a intentarlo"
             return
         }
+        val s = scope
+        if (s == null) {
+            file.delete()
+            error = "No se pudo iniciar la transcripción"
+            return
+        }
+        val gen = ++transcribeGen
         transcribing = true
-        job = scope?.launch {
+        transcribingFile = file
+        job = s.launch {
             try {
                 val text = withContext(Dispatchers.IO) { transcribe(file) }
-                if (text.isNotBlank()) onFinal(text.trim()) else error = "No speech was found in the recording"
+                if (gen == transcribeGen) {
+                    if (text.isNotBlank()) onFinal(text.trim()) else error = "No se encontró voz en la grabación"
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: e.toString()
+                if (gen == transcribeGen) error = e.message ?: e.toString()
             } finally {
-                transcribing = false
+                if (gen == transcribeGen) {
+                    transcribing = false
+                    job = null
+                }
+                if (transcribingFile === file) transcribingFile = null
                 file.delete()
             }
         }
     }
 
     fun cancel() {
+        transcribeGen++
         job?.cancel()
+        job = null
         transcribing = false
+        transcribingFile?.delete()
+        transcribingFile = null
         if (recording) {
             recorder?.let { runCatching { it.stop() }; runCatching { it.release() } }
             recorder = null
             recording = false
+            level = 0f
+            meter?.cancel()
             audio?.delete()
+            audio = null
         }
-        if (listening) stopStandard()
+        if (listening || wanted) {
+            cancelStopTimer()
+            wanted = false
+            partial = ""
+            runCatching { recognizer?.stopListening() }
+            finish()
+        }
     }
 
     private fun transcribe(file: File): String {
@@ -321,11 +375,12 @@ class Voice(private val context: Context, private val prefs: () -> Prefs) {
                 return if (p.ramblerProvider == "groq") groq(file, p) else gemini(file, p)
             } catch (e: Exception) {
                 last = e
-                if (e.message?.contains("API key", true) == true || e.message?.contains("401") == true || e.message?.contains("403") == true) throw e
-                Thread.sleep(800L * (attempt + 1))
+                val msg = e.message.orEmpty()
+                if (listOf("API key", "clave de API", "rechazó", "401", "403").any { msg.contains(it, true) }) throw e
+                if (attempt < 2) Thread.sleep(800L * (attempt + 1))
             }
         }
-        throw last ?: IllegalStateException("Transcription failed")
+        throw last ?: IllegalStateException("Error de transcripción")
     }
 
     private fun gemini(file: File, p: Prefs): String {
@@ -350,10 +405,10 @@ class Voice(private val context: Context, private val prefs: () -> Prefs) {
         try {
             c.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = c.responseCode
-            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
+            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readTextLimited(2 * 1024 * 1024) }.orEmpty()
             if (code !in 200..299) {
                 val msg = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault(text.take(300))
-                error(if (code == 400 && msg.contains("API key", true)) "Google rejected the API key. Check it in Settings > Voice typing" else "Gemini: $msg ($code)")
+                error(if (code == 400 && msg.contains("API key", true)) "Google rechazó la clave de API. Revísala en Ajustes > Dictado por voz" else "Gemini: $msg ($code)")
             }
             val parts = JSONObject(text).optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
                 ?: return ""
@@ -387,10 +442,10 @@ class Voice(private val context: Context, private val prefs: () -> Prefs) {
                 out.writeBytes("\r\n--$boundary--\r\n")
             }
             val code = c.responseCode
-            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText().orEmpty()
+            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readTextLimited(2 * 1024 * 1024) }.orEmpty()
             if (code !in 200..299) {
                 val msg = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault(text.take(300))
-                error(if (code == 401) "Groq rejected the API key. Check it in Settings > Voice typing" else "Groq: $msg ($code)")
+                error(if (code == 401) "Groq rechazó la clave de API. Revísala en Ajustes > Dictado por voz" else "Groq: $msg ($code)")
             }
             return text
         } finally {
@@ -425,7 +480,7 @@ fun rememberVoice(prefs: () -> Prefs, setLanguage: (String) -> Unit, onFinal: (S
     DisposableEffect(Unit) { onDispose { voice.release() } }
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) pending?.invoke() else voice.error = "AndroidCode needs the microphone permission for voice typing"
+        if (ok) pending?.invoke() else voice.error = "AndroidCode necesita el permiso del micrófono para el dictado por voz"
         pending = null
     }
     fun withMic(block: () -> Unit) {

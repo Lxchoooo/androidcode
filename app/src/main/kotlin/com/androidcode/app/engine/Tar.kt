@@ -12,7 +12,9 @@ object Tar {
             val entry = String(header, 0, 100).trimEnd('\u0000')
             val prefix = String(header, 345, 155).trimEnd('\u0000')
             val path = if (prefix.isNotEmpty()) "$prefix/$entry" else entry
-            val size = String(header, 124, 12).trim('\u0000', ' ').toLong(8)
+            val rawSize = String(header, 124, 12).trim('\u0000', ' ')
+            val size = if (rawSize.isEmpty()) 0L else rawSize.toLongOrNull(8) ?: error("invalid tar size")
+            if (size < 0 || size > 2L * 1024 * 1024 * 1024) error("tar entry too large")
             val padded = (size + 511) / 512 * 512
             if (path == name) {
                 out.outputStream().use { o ->

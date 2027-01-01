@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.androidcode.app.data.Prefs
+import com.androidcode.app.data.writeTextAtomic
 import com.androidcode.app.shell.Root
 import com.androidcode.app.shell.Termux
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -57,7 +59,7 @@ class Infinite(private val context: Context, private val termux: Termux, private
         job?.cancel()
         gate.release()
         working = false
-        note("Stopped. Still on ${label(active)}${ip?.let { " · $it" } ?: ""}. Pick a route to try again.")
+        note("Detenido. Sigue en ${label(active)}${ip?.let { " · $it" } ?: ""}. Elige una ruta para volver a intentarlo.")
     }
 
     fun clearCooldown() {
@@ -65,6 +67,7 @@ class Infinite(private val context: Context, private val termux: Termux, private
         autoIndex = 0
     }
     private val historyFile get() = File(context.filesDir, "infinite-history.json")
+    private val burnedFile get() = File(context.filesDir, "infinite-burned.json")
     private var freeList: List<String> = emptyList()
     private var proxyIndex = 0
     private var socksIndex = 0
@@ -79,7 +82,7 @@ class Infinite(private val context: Context, private val termux: Termux, private
         private set
     var working by mutableStateOf(false)
         private set
-    var status by mutableStateOf("Direct connection")
+    var status by mutableStateOf("Conexión directa")
         private set
     val notes = mutableStateListOf<String>()
 
@@ -113,7 +116,7 @@ class Infinite(private val context: Context, private val termux: Termux, private
                 try {
                     if (c.responseCode != 200) null
                     else {
-                        val text = c.inputStream.bufferedReader().readText().trim()
+                        val text = readLimited(c.inputStream, 4096).trim()
                         if (text.contains("ip=")) text.lineSequence().firstOrNull { it.startsWith("ip=") }?.substringAfter("ip=")
                         else text.takeIf { it.length in 3..45 && !it.contains(' ') }
                     }
@@ -126,6 +129,22 @@ class Infinite(private val context: Context, private val termux: Termux, private
         null
     }
 
+    private fun readLimited(input: java.io.InputStream, max: Int): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        try {
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (out.size() + n > max) error("respuesta demasiado grande")
+                out.write(buf, 0, n)
+            }
+        } finally {
+            runCatching { input.close() }
+        }
+        return out.toString("UTF-8")
+    }
+
     private fun history(): MutableMap<String, Long> = runCatching {
         val o = JSONObject(historyFile.readText())
         o.keys().asSequence().associateWith { o.getLong(it) }.toMutableMap()
@@ -135,7 +154,7 @@ class Infinite(private val context: Context, private val termux: Termux, private
         val h = history()
         h[ip] = System.currentTimeMillis()
         val keep = h.entries.sortedByDescending { it.value }.take(200)
-        historyFile.writeText(JSONObject(keep.associate { it.key to it.value }).toString())
+        runCatching { writeTextAtomic(historyFile, JSONObject(keep.associate { it.key to it.value }).toString()) }
     }
 
     private fun recentlyUsed(ip: String): Boolean {
@@ -143,10 +162,39 @@ class Infinite(private val context: Context, private val termux: Termux, private
         return System.currentTimeMillis() - t < 30 * 60_000
     }
 
+    private val burned: MutableMap<String, Long>
+        get() {
+            val now = System.currentTimeMillis()
+            return runCatching {
+                val o = JSONObject(burnedFile.readText())
+                o.keys().asSequence().mapNotNull { k -> runCatching { k to o.getLong(k) }.getOrNull() }
+                    .filter { now - it.second < BURNED_TTL_MS }
+                    .associate { it.first to it.second }.toMutableMap()
+            }.getOrDefault(mutableMapOf())
+        }
+
+    private fun rememberBurned(ip: String) {
+        if (ip.isBlank()) return
+        val b = burned
+        b[ip] = System.currentTimeMillis()
+        val keep = b.entries.sortedByDescending { it.value }.take(BURNED_MAX)
+        runCatching { writeTextAtomic(burnedFile, JSONObject(keep.associate { it.key to it.value }).toString()) }
+    }
+
+    fun isBurned(ip: String): Boolean = ip.isNotBlank() && burned.containsKey(ip)
+
+    fun burnCurrent() {
+        ip?.takeIf { it.isNotBlank() }?.let { rememberBurned(it) }
+    }
+
+    private fun freshIp(got: String?, before: String?): Boolean =
+        got != null && got != before && !recentlyUsed(got) && !isBurned(got)
+
     fun usedIps(): List<String> = history().entries.sortedByDescending { it.value }.map { it.key }
 
     fun clearHistory() {
         historyFile.delete()
+        burnedFile.delete()
     }
 
     fun rootAvailable() = Root.granted == true
@@ -166,71 +214,106 @@ class Infinite(private val context: Context, private val termux: Termux, private
         run {
             ip?.let { remember(it) }
             if (mode == "direct") {
-                note("Direct mode has no IP to change. Pick Auto or a route in the network bar.")
+                note("El modo directo no tiene IP que cambiar. Elige Automático o una ruta en la barra de red.")
                 return@exclusive false
             }
+            if (!testFirst) burnCurrent()
             if (testFirst) {
-            note("Resending the chat on ${ip ?: "the current IP"}…")
+            note("Reenviando el chat con ${ip ?: "la IP actual"}…")
             val first = test()
             when {
                 first.ok -> {
-                    note("Usage available on ${ip ?: "the current IP"} (${label(active)})")
+                    note("Uso disponible en ${ip ?: "la IP actual"} (${label(active)})")
                     return@exclusive true
                 }
-                first.limit -> note("${ip ?: "This IP"} has no usage left, changing it…")
+                first.limit -> {
+                    burnCurrent()
+                    note("${ip ?: "Esta IP"} no tiene uso disponible; cambiándola…")
+                }
                 else -> {
-                    note("The chat failed without a limit: ${first.message ?: "unknown error"}. Stopped changing IPs.")
+                    note("El chat falló sin un límite: ${first.message ?: "error desconocido"}. Se dejaron de cambiar IP.")
                     return@exclusive false
                 }
             }
-            } else note("${ip ?: "This IP"} has no usage left for this chat, changing it…")
+            } else note("${ip ?: "Esta IP"} no tiene uso disponible para este chat; cambiándola…")
             var stale = 0
             repeat(attempts) { n ->
-                note("Changing IP, try ${n + 1} of $attempts…")
+                note("Cambiando IP, intento ${n + 1} de $attempts…")
                 if (!rotateOnce()) {
                     stale++
                     if (mode != "auto" && stale >= 2) {
-                        note("${label(mode)} keeps giving the same IP (${ip ?: "unknown"}). Pick Auto or another route.")
+                        note("${label(mode)} sigue dando la misma IP (${ip ?: "desconocida"}). Elige Automático u otra ruta.")
                         return@exclusive false
                     }
                     return@repeat
                 }
                 stale = 0
-                note("Resending the chat on ${ip ?: "the new IP"}…")
+                note("Reenviando el chat con ${ip ?: "la nueva IP"}…")
                 val r = test()
                 when {
                     r.ok -> {
-                        note("Usage available on ${ip ?: "the new IP"} (${label(active)})")
+                        note("Uso disponible en ${ip ?: "la nueva IP"} (${label(active)})")
                         return@exclusive true
                     }
-                    r.limit -> note("${ip ?: "This IP"} has no usage left for this chat, next one")
+                    r.limit -> {
+                        burnCurrent()
+                        note("${ip ?: "Esta IP"} no tiene uso disponible para este chat; siguiente")
+                    }
                     else -> {
-                        note("The chat failed without a limit: ${r.message ?: "unknown error"}. Stopped changing IPs.")
+                        note("El chat falló sin un límite: ${r.message ?: "error desconocido"}. Se dejaron de cambiar IP.")
                         return@exclusive false
                     }
                 }
             }
-            note("No IP with usage after $attempts tries. Stopped.")
+            note("Ninguna IP con uso tras $attempts intentos. Detenido.")
             false
         }
     }
 
     private suspend fun rotateOnce(): Boolean {
         if (mode == "direct") {
-            note("Direct mode has no IP to change. Pick a route or Auto.")
+            note("El modo directo no tiene IP que cambiar. Elige una ruta o Automático.")
             return false
         }
         val before = ip
-        val connected = connect(if (mode == "auto") active else mode, fresh = true, before = before)
+        val retryAuto = mode == "auto" && active == "direct"
+        val connected = if (retryAuto) {
+            autoIndex = 0
+            failuresOnRoute = 0
+            connectAuto(true)
+        } else {
+            connect(if (mode == "auto") active else mode, fresh = true, before = before)
+        }
         val now = ip
-        val fresh = connected && now != null && now != before && !recentlyUsed(now)
+        val fresh = connected && freshIp(now, before)
         now?.let { remember(it) }
         if (fresh) {
             failuresOnRoute = 0
             return true
         }
-        if (connected && now != null) note("${label(active)} gave ${if (now == before) "the same IP" else "an IP used recently"} ($now)")
+        if (connected && now != null) {
+            val why = when {
+                now == before -> "la misma IP"
+                isBurned(now) -> "una IP marcada por límite"
+                else -> "una IP usada recientemente"
+            }
+            note("${label(active)} dio $why ($now)")
+        }
         if (mode == "auto") {
+            if (retryAuto) {
+                if (!connected) return false
+                failuresOnRoute = 0
+                autoIndex++
+                if (autoIndex >= autoChain().size) autoIndex = 0
+                if (connectAuto(true)) {
+                    val got = ip
+                    if (freshIp(got, before)) {
+                        got?.let { remember(it) }
+                        return true
+                    }
+                }
+                return false
+            }
             failuresOnRoute++
             if (failuresOnRoute >= 2 || !connected) {
                 failuresOnRoute = 0
@@ -238,7 +321,10 @@ class Infinite(private val context: Context, private val termux: Termux, private
                 if (autoIndex >= autoChain().size) autoIndex = 0
                 if (connectAuto(true)) {
                     val got = ip
-                    if (got != null && got != before && !recentlyUsed(got)) { remember(got); return true }
+                    if (freshIp(got, before)) {
+                        got?.let { remember(it) }
+                        return true
+                    }
                 }
             }
         }
@@ -258,13 +344,13 @@ class Infinite(private val context: Context, private val termux: Termux, private
         val chain = autoChain()
         while (autoIndex < chain.size) {
             val m = chain[autoIndex]
-            note("Auto: trying ${label(m)}…")
+            note("Automático: probando ${label(m)}…")
             if (connect(m, fresh)) return true
             autoIndex++
         }
         autoIndex = 0
         connect("direct", false)
-        note("Auto: no route connected, using Direct")
+        note("Automático: ninguna ruta se conectó; usando Directa")
         return false
     }
 
@@ -284,6 +370,8 @@ class Infinite(private val context: Context, private val termux: Termux, private
                 "data" -> toggleRadio("data", fresh)
                 else -> false
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             note("${label(m)}: ${e.message ?: e}")
             false
@@ -291,8 +379,8 @@ class Infinite(private val context: Context, private val termux: Termux, private
         if (ok) {
             active = m
             ip = exitIp()
-            if (m == "direct") note("Direct connection${ip?.let { " · $it" } ?: ""}")
-            else note("${label(m)} connected${ip?.let { " · $it" } ?: ""}")
+            if (m == "direct") note("Conexión directa${ip?.let { " · $it" } ?: ""}")
+            else note("${label(m)} conectado${ip?.let { " · $it" } ?: ""}")
         }
         return ok
     }
@@ -300,19 +388,39 @@ class Infinite(private val context: Context, private val termux: Termux, private
     private suspend fun connectWarp(fresh: Boolean, before: String? = null): Boolean {
         gate.hold()
         try {
-            val tries = Warp.endpoints.size
+            if (fresh && warp.registrationBlocked()) {
+                note("WARP: ${warp.blockedMessage()}")
+                return false
+            }
+            val preferred = warp.preferredEndpoint()
+            val profile = try {
+                warp.prepareProfile(fresh)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                note("WARP: ${e.message ?: "no se pudo conectar"}")
+                return false
+            }
+            val registered = profile.optString("endpoint").takeIf { it.isNotBlank() }
+            val candidates = (listOfNotNull(preferred, registered) + Warp.endpoints).distinct()
+            val tries = minOf(5, candidates.size)
             var working: String? = null
             var sameSeen = false
             for (i in 0 until tries) {
-                val ep = Warp.endpoints[i % Warp.endpoints.size]
-                note(if (fresh) "WARP: new exit ${i + 1} of $tries via $ep…" else "WARP: connecting via $ep…")
+                val ep = candidates[i]
+                note(if (fresh) "WARP: nueva salida ${i + 1} de $tries mediante $ep…" else "WARP: conectando mediante $ep…")
                 warp.stop()
-                if (fresh) warp.forget()
-                val started = runCatching { warp.start(fresh, ep) }.isSuccess
-                if (!started) {
-                    note("WARP: $ep failed")
-                    continue
+                gate.hold()
+                val started = try {
+                    warp.start(profile, ep)
+                    true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    note("WARP: $ep falló (${e.message ?: "error"})")
+                    false
                 }
+                if (!started) continue
                 gate.use(Route.Direct)
                 var got: String? = null
                 repeat(6) {
@@ -324,21 +432,32 @@ class Infinite(private val context: Context, private val termux: Termux, private
                 val g = got
                 if (g == null) {
                     gate.hold()
+                    warp.stop()
                     continue
                 }
                 ip = g
                 working = g
-                if (!fresh || (g != before && !recentlyUsed(g))) return true
+                warp.markWorking(profile, ep)
+                if (!fresh || freshIp(g, before)) return true
                 sameSeen = sameSeen || g == before
-                note("WARP gave ${if (g == before) "the same exit IP" else "a used IP"} ($g), trying another endpoint…")
+                val why = when {
+                    g == before -> "la misma IP de salida"
+                    isBurned(g) -> "una IP marcada por límite"
+                    else -> "una IP usada recientemente"
+                }
+                note("WARP dio $why ($g); probando otro extremo…")
                 gate.hold()
             }
             if (working != null) {
                 gate.use(Route.Direct)
-                if (fresh && sameSeen) note("WARP keeps the same exit IP on this network. For a truly new IP use Psiphon or Auto.")
+                if (fresh) {
+                    if (sameSeen) note("WARP mantiene la misma IP de salida en esta red. Para una IP realmente nueva usa Psiphon o Automático.")
+                    else note("WARP solo dio IP ya usadas o marcadas por límite ($working). Prueba Psiphon o Automático.")
+                }
                 return true
             }
             warp.stop()
+            note("WARP no pudo conectar por ningún extremo${if (warp.registrationBlocked()) ": ${warp.blockedMessage()}" else ""}")
             return false
         } finally {
             gate.release()
@@ -351,14 +470,14 @@ class Infinite(private val context: Context, private val termux: Termux, private
     }.getOrDefault(false)
 
     private suspend fun connectPsiphon(fresh: Boolean): Boolean {
-        if (!psiphon.embedded()) error("Psiphon tunnel core is not bundled in this build")
+        if (!psiphon.embedded()) error("El núcleo del túnel Psiphon no está incluido en esta compilación")
         if (fresh || !psiphon.proxyReachable()) {
-            note("Psiphon: ${if (fresh) "restarting for a new IP" else "starting tunnel"}…")
+            note("Psiphon: ${if (fresh) "reiniciando para una nueva IP" else "iniciando túnel"}…")
             if (fresh) psiphon.clearData()
             psiphon.start()
             if (!psiphon.waitForProxy(60_000)) {
                 psiphon.stop()
-                error("Psiphon tunnel did not connect in time")
+                error("El túnel Psiphon no se conectó a tiempo")
             }
         }
         gate.use(Route.Http("127.0.0.1", psiphon.httpPort))
@@ -370,14 +489,14 @@ class Infinite(private val context: Context, private val termux: Termux, private
     }
 
     private suspend fun connectLantern(fresh: Boolean): Boolean {
-        if (!lantern.installed()) error("Lantern is not installed. Install it from the Play Store or getlantern.org")
+        if (!lantern.installed()) error("Lantern no está instalado. Instálalo desde Play Store o getlantern.org")
         if (!lantern.proxyReachable()) {
-            note("Lantern: launching the app…")
+            note("Lantern: abriendo la app…")
             lantern.launch()
-            if (!lantern.waitForProxy(45_000)) error("Lantern proxy not reachable on 127.0.0.1:${lantern.httpPort}. Open Lantern and make sure it is running")
+            if (!lantern.waitForProxy(45_000)) error("No se puede acceder al proxy de Lantern en 127.0.0.1:${lantern.httpPort}. Abre Lantern y asegúrate de que esté en ejecución")
         }
         if (fresh) {
-            note("Lantern: reconnecting for a new IP…")
+            note("Lantern: reconectando para una nueva IP…")
             gate.hold()
             delay(2000)
         }
@@ -395,16 +514,15 @@ class Infinite(private val context: Context, private val termux: Termux, private
         val port = p.torPort
         if (!withContext(Dispatchers.IO) { reachable(host, port) }) {
             if (termux.installed && termux.permitted) {
-                note("Tor: starting it in Termux…")
+                note("Tor: iniciándolo en Termux…")
                 termux.run("command -v tor >/dev/null || pkg install -y tor >/dev/null 2>&1; pgrep -x tor >/dev/null || tor --RunAsDaemon 1 --SocksPort $port >/dev/null 2>&1; echo started", timeoutMs = 300_000)
             } else {
-                error("No Tor on $host:$port. Start Orbot or connect Termux")
+                error("No hay Tor en $host:$port. Inicia Orbot o conecta Termux")
             }
-            var waited = 0
+            val deadline = System.currentTimeMillis() + 60_000
             while (!withContext(Dispatchers.IO) { reachable(host, port) }) {
-                if (waited > 60_000) error("Tor did not open $host:$port")
+                if (System.currentTimeMillis() >= deadline) error("Tor no abrió $host:$port")
                 delay(2000)
-                waited += 2000
             }
         }
         gate.use(Route.Socks(host, port, Route.randomCredential(), Route.randomCredential(), "tor"))
@@ -421,19 +539,19 @@ class Infinite(private val context: Context, private val termux: Termux, private
             val c = URL(url).openConnection() as HttpURLConnection
             c.connectTimeout = 15_000
             c.readTimeout = 20_000
-            try { c.inputStream.bufferedReader().readLines() } finally { c.disconnect() }
+            try { readLimited(c.inputStream, 2 * 1024 * 1024).lines() } finally { c.disconnect() }
         }.getOrDefault(emptyList()).map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.shuffled().take(300)
     }
 
     private suspend fun connectProxy(fresh: Boolean): Boolean {
         val own = prefs().proxies
         if (freeList.isEmpty() || (fresh && proxyIndex >= own.size + freeList.size)) {
-            note("Proxy: loading the free list…")
+            note("Proxy: cargando la lista gratuita…")
             freeList = loadFreeList()
             proxyIndex = 0
         }
         val all = own + freeList
-        if (all.isEmpty()) error("No proxies: add your own or check the list URL")
+        if (all.isEmpty()) error("Sin proxies: agrega los tuyos o revisa la URL de la lista")
         if (fresh) proxyIndex++
         var tried = 0
         while (tried < 25 && tried < all.size) {
@@ -443,10 +561,10 @@ class Infinite(private val context: Context, private val termux: Termux, private
                 tried++
                 continue
             }
-            note("Proxy: testing ${route.label}…")
+            note("Proxy: probando ${route.label}…")
             gate.use(route)
             val got = exitIp(8000)
-            if (got != null && (!fresh || !recentlyUsed(got))) {
+            if (got != null && (!fresh || (got != ip && !recentlyUsed(got) && !isBurned(got)))) {
                 proxyIndex = (proxyIndex + tried) % all.size
                 return true
             }
@@ -459,14 +577,15 @@ class Infinite(private val context: Context, private val termux: Termux, private
 
     private suspend fun connectSocks(fresh: Boolean): Boolean {
         val list = prefs().socks
-        if (list.isEmpty()) error("Add at least one SOCKS5 server in Network settings")
+        if (list.isEmpty()) error("Agrega al menos un servidor SOCKS5 en los ajustes de Red")
         if (fresh) socksIndex++
         for (i in list.indices) {
             val entry = list[(socksIndex + i) % list.size]
             val route = Route.parse(entry, socks = true) ?: continue
-            note("SOCKS5: testing ${route.label}…")
+            note("SOCKS5: probando ${route.label}…")
             gate.use(route)
-            if (exitIp(10_000) != null) {
+            val got = exitIp(10_000)
+            if (got != null && (!fresh || (got != ip && !recentlyUsed(got) && !isBurned(got)))) {
                 socksIndex = (socksIndex + i) % list.size
                 return true
             }
@@ -476,7 +595,7 @@ class Infinite(private val context: Context, private val termux: Termux, private
     }
 
     private suspend fun toggleRadio(kind: String, fresh: Boolean): Boolean {
-        if (Root.granted != true && !Root.check()) error("Needs root access")
+        if (Root.granted != true && !Root.check()) error("Necesita acceso root")
         gate.use(Route.Direct)
         if (!fresh) return true
         gate.hold()
@@ -484,7 +603,7 @@ class Infinite(private val context: Context, private val termux: Termux, private
             if (Build.VERSION.SDK_INT >= 30) "cmd connectivity airplane-mode enable; sleep 4; cmd connectivity airplane-mode disable"
             else "settings put global airplane_mode_on 1; am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true; sleep 4; settings put global airplane_mode_on 0; am broadcast -a android.intent.action.AIRPLANE_MODE --ez state false"
         } else "svc data disable; sleep 3; svc data enable"
-        note(if (kind == "airplane") "Airplane mode on and off…" else "Mobile data off and on…")
+        note(if (kind == "airplane") "Activando y desactivando el modo avión…" else "Desactivando y activando los datos móviles…")
         val r = try { Root.run(cmd, timeoutMs = 30_000) } finally { gate.release() }
         if (r.exitCode != 0 && r.error != null) error(r.error)
         repeat(20) {
@@ -503,33 +622,35 @@ class Infinite(private val context: Context, private val termux: Termux, private
 
     companion object {
         const val DEFAULT_LIST = "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt"
+        const val BURNED_MAX = 200
+        const val BURNED_TTL_MS = 24 * 60 * 60 * 1000L
         val modes = listOf("auto", "warp", "psiphon", "lantern", "tor", "proxy", "socks", "airplane", "data", "direct")
 
         fun label(m: String) = when (m) {
-            "auto" -> "Auto"
+            "auto" -> "Automático"
             "warp" -> "WARP"
             "psiphon" -> "Psiphon"
             "lantern" -> "Lantern"
             "tor" -> "Tor"
             "proxy" -> "Proxy"
             "socks" -> "SOCKS5"
-            "airplane" -> "Airplane"
-            "data" -> "Mobile data"
-            "direct" -> "Direct"
+            "airplane" -> "Avión"
+            "data" -> "Datos móviles"
+            "direct" -> "Directa"
             else -> m
         }
 
         fun describe(m: String) = when (m) {
-            "auto" -> "Tries WARP, Psiphon, Lantern, Airplane (root), Tor and free proxies, and moves on when a route runs out of clean IPs"
-            "warp" -> "Cloudflare WARP inside the app (per-app VPN). Every change is a new registration and a new exit IP"
-            "psiphon" -> "Built-in Psiphon tunnel. Fetches servers from the Psiphon network and opens a local proxy. Every restart gets a different exit IP"
-            "lantern" -> "Uses the Lantern app as an HTTP proxy. Install Lantern from the Play Store"
-            "tor" -> "Tor from Orbot or Termux on a local SOCKS port. Every change asks Tor for a new circuit"
-            "proxy" -> "Your HTTP proxies first, then a free public list. Dead entries are skipped"
-            "socks" -> "Your SOCKS5 servers, in turn"
-            "airplane" -> "Root: switches airplane mode on and off so the carrier hands out a new IP"
-            "data" -> "Root: switches mobile data off and on for a new carrier IP"
-            "direct" -> "No tunnel, the phone's own connection"
+            "auto" -> "Prueba WARP, Psiphon, Lantern, Avión (root), Tor y proxies gratuitos, y pasa al siguiente cuando una ruta se queda sin IP limpias"
+            "warp" -> "Cloudflare WARP dentro de la app (VPN por app). Cada cambio es un nuevo registro y una nueva IP de salida"
+            "psiphon" -> "Túnel Psiphon integrado. Obtiene servidores de la red Psiphon y abre un proxy local. Cada reinicio consigue una IP de salida distinta"
+            "lantern" -> "Usa la app Lantern como proxy HTTP. Instala Lantern desde Play Store"
+            "tor" -> "Tor desde Orbot o Termux en un puerto SOCKS local. Cada cambio pide a Tor un circuito nuevo"
+            "proxy" -> "Primero tus proxies HTTP y luego una lista pública gratuita. Se omiten las entradas muertas"
+            "socks" -> "Tus servidores SOCKS5, por turnos"
+            "airplane" -> "Root: activa y desactiva el modo avión para que el operador asigne una nueva IP"
+            "data" -> "Root: desactiva y activa los datos móviles para obtener una nueva IP del operador"
+            "direct" -> "Sin túnel, la conexión propia del teléfono"
             else -> ""
         }
     }

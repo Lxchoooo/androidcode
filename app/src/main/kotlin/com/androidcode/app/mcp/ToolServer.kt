@@ -67,18 +67,30 @@ class ToolServer {
                     val path = first.getOrNull(1) ?: "/"
                     val headers = lines.drop(1).filter { it.contains(':') }
                         .associate { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
-                    val length = headers["content-length"]?.toIntOrNull() ?: 0
-                    val body = ByteArray(length)
+                    val keep = !headers["connection"].equals("close", true)
+                    if (headers["authorization"] != "Bearer $token") {
+                        respond(s, 401, "application/json", """{"error":"unauthorized"}""", false)
+                        return
+                    }
+                    val lengthHeader = headers["content-length"]?.trim()
+                    val length = lengthHeader?.toIntOrNull()
+                    if (lengthHeader != null && (length == null || length < 0)) {
+                        respond(s, 400, "application/json", """{"error":"bad content-length"}""", false)
+                        return
+                    }
+                    val bodyLength = length ?: 0
+                    if (bodyLength > MAX_BODY) {
+                        respond(s, 413, "application/json", """{"error":"payload too large"}""", false)
+                        return
+                    }
+                    val body = ByteArray(bodyLength)
                     var at = 0
-                    while (at < length) {
-                        val n = input.read(body, at, length - at)
+                    while (at < bodyLength) {
+                        val n = input.read(body, at, bodyLength - at)
                         if (n < 0) return
                         at += n
                     }
-                    val keep = !headers["connection"].equals("close", true)
-                    if (headers["authorization"] != "Bearer $token") {
-                        respond(s, 401, "application/json", """{"error":"unauthorized"}""", keep)
-                    } else if (!path.startsWith("/mcp")) {
+                    if (!path.startsWith("/mcp")) {
                         respond(s, 404, "application/json", """{"error":"not found"}""", keep)
                     } else if (method == "GET") {
                         respond(s, 405, "application/json", """{"error":"no stream"}""", keep)
@@ -154,7 +166,7 @@ class ToolServer {
 
     private fun respond(s: Socket, code: Int, type: String, body: String, keep: Boolean) {
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val reason = when (code) { 200 -> "OK"; 202 -> "Accepted"; 401 -> "Unauthorized"; 404 -> "Not Found"; else -> "Method Not Allowed" }
+        val reason = when (code) { 200 -> "OK"; 202 -> "Accepted"; 400 -> "Bad Request"; 401 -> "Unauthorized"; 404 -> "Not Found"; 405 -> "Method Not Allowed"; 413 -> "Payload Too Large"; else -> "Error" }
         val head = "HTTP/1.1 $code $reason\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\nConnection: ${if (keep) "keep-alive" else "close"}\r\n\r\n"
         val out = s.getOutputStream()
         out.write(head.toByteArray(Charsets.ISO_8859_1))
@@ -177,6 +189,8 @@ class ToolServer {
     }
 
     companion object {
+        private const val MAX_BODY = 2 * 1024 * 1024
+
         fun schema(vararg props: Triple<String, String, String>, required: List<String> = emptyList()): JSONObject {
             val p = JSONObject()
             for ((name, type, desc) in props) p.put(name, JSONObject().put("type", type).put("description", desc))

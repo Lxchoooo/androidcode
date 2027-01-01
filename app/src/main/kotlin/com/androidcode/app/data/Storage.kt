@@ -38,19 +38,20 @@ object Storage {
         val attach = size(attachments(context))
         val otherCache = (size(cache) - size(screens(context)) - attach).coerceAtLeast(0)
         val files = context.filesDir
-        val logs = listOf(File(files, "opencode.log"), File(files, "home/claude-usage.log")).sumOf { size(it) }
+        val homeLog = size(File(files, "home/claude-usage.log"))
+        val logs = size(File(files, "opencode.log")) + homeLog
         return listOf(
-            StorageItem("screens", "Screenshots", "What the AI captured while controlling the phone", screens, true,
-                "They disappear from old chats."),
-            StorageItem("attachments", "Chat image cache", "Copies of images shown in chats, made again when needed", attach, true),
-            StorageItem("temp", "Temporary files", "Downloads in progress and leftovers from commands", otherCache, true),
-            StorageItem("media", "Files you sent", "Pictures, videos and files attached to your messages", size(File(files, "media")), true,
-                "They disappear from old chats. The messages stay."),
-            StorageItem("logs", "Logs", "opencode's own log", logs, true),
-            StorageItem("wallpaper", "Chat background", "The picture behind your chats", size(File(files, "wallpaper.jpg")), true),
-            StorageItem("engine", "opencode engine", "Needed to run the AI. Remove it in opencode engine settings", size(File(files, "engine")), false),
-            StorageItem("claude", "Claude Code", "Only when you connected Claude", size(File(files, "claude")), false),
-            StorageItem("data", "Chats and settings", "opencode's database, providers and keys", size(File(files, "home")) - logs.coerceAtMost(size(File(files, "home"))), false),
+            StorageItem("screens", "Capturas de pantalla", "Lo que capturó la IA al controlar el teléfono", screens, true,
+                "Desaparecen de los chats antiguos."),
+            StorageItem("attachments", "Caché de imágenes del chat", "Copias de las imágenes mostradas en los chats, creadas de nuevo cuando hacen falta", attach, true),
+            StorageItem("temp", "Archivos temporales", "Descargas en curso y restos de comandos", otherCache, true),
+            StorageItem("media", "Archivos que enviaste", "Imágenes, videos y archivos adjuntos a tus mensajes", size(File(files, "media")), true,
+                "Desaparecen de los chats antiguos. Los mensajes se conservan."),
+            StorageItem("logs", "Registros", "El registro propio de opencode", logs, true),
+            StorageItem("wallpaper", "Fondo del chat", "La imagen detrás de tus chats", size(File(files, "wallpaper.jpg")), true),
+            StorageItem("engine", "Motor de opencode", "Necesario para ejecutar la IA. Elimínalo en los ajustes del motor de opencode", size(File(files, "engine")), false),
+            StorageItem("claude", "Claude Code", "Solo cuando conectaste Claude", size(File(files, "claude")), false),
+            StorageItem("data", "Chats y ajustes", "La base de datos, proveedores y claves de opencode", (size(File(files, "home")) - homeLog).coerceAtLeast(0), false),
         )
     }
 
