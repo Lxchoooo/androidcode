@@ -38,7 +38,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,7 +45,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.androidcode.app.Brain
 import com.androidcode.app.data.Integration
-import com.androidcode.app.data.objects
 import com.androidcode.app.data.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -359,53 +356,4 @@ fun ConfigScreen(brain: Brain, back: () -> Unit) {
             Spacer(Modifier.height(24.dp))
         }
     }
-}
-
-@Composable
-fun FormDialog(form: JSONObject, onAnswer: (JSONObject) -> Unit, onCancel: () -> Unit) {
-    val fields = form.optJSONArray("fields").objects()
-    val values = remember(form.str("id")) { mutableStateMapOf<String, Any>() }
-    AlertDialog(
-        onDismissRequest = {},
-        title = { Text(form.str("title") ?: "Una pregunta") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                for (f in fields) {
-                    val k = f.str("key") ?: continue
-                    if (f.optBoolean("hidden")) continue
-                    f.str("title")?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-                    f.str("description")?.let { Text(it, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    val options = f.optJSONArray("options").objects()
-                    val many = f.str("type") == "array"
-                    if (options.isNotEmpty()) for (o in options) {
-                        val v = o.str("value") ?: continue
-                        val chosen = if (many) (values[k] as? List<*>)?.contains(v) == true else values[k] == v
-                        Row(Modifier.fillMaxWidth().clickable {
-                            values[k] = if (many) {
-                                val now = (values[k] as? List<*>)?.filterIsInstance<String>().orEmpty()
-                                if (v in now) now - v else now + v
-                            } else v
-                        }, verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(chosen, null)
-                            Column(Modifier.padding(start = 8.dp)) {
-                                Text(o.str("label") ?: v)
-                                o.str("description")?.let { Text(it, style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                            }
-                        }
-                    } else OutlinedTextField((values[k] as? String).orEmpty(), { values[k] = it },
-                        placeholder = { f.str("placeholder")?.let { Text(it) } }, modifier = Modifier.fillMaxWidth())
-                }
-            }
-        },
-        confirmButton = {
-            TextButton({
-                val answer = JSONObject()
-                for ((k, v) in values) answer.put(k, if (v is List<*>) org.json.JSONArray(v) else v)
-                onAnswer(answer)
-            }) { Text("Responder") }
-        },
-        dismissButton = { TextButton(onCancel) { Text("Omitir") } },
-    )
 }

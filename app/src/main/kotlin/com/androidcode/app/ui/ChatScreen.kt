@@ -4,12 +4,19 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -131,10 +138,13 @@ import com.androidcode.app.Brain
 import com.androidcode.app.data.Message
 import com.androidcode.app.data.Part
 import com.androidcode.app.data.SlashCommand
+import com.androidcode.app.data.splitThinking
 import com.androidcode.app.data.str
+import com.androidcode.app.data.visibleAnswerText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 fun thinkingLabel(v: String) = when (v) {
     "" -> "Automático"
@@ -152,6 +162,7 @@ fun thinkingLabel(v: String) = when (v) {
 @Composable
 fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
     val id = brain.open
+    LaunchedEffect(id) { brain.markRead(id) }
     val model = brain.currentModel()
     val running = id != null && brain.busy[id] == true
     var picker by remember { mutableStateOf(false) }
@@ -159,6 +170,11 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
     val pictures = remember(id, brain.fresh) { mutableStateListOf<String>() }
     var editing by remember(id, brain.fresh) { mutableStateOf<Message?>(null) }
     var viewing by remember { mutableStateOf<String?>(null) }
+    val activeForm = brain.forms.firstOrNull { it.str("sessionID") == brain.open }
+    val activeFormId = activeForm?.let { it.str("id") ?: "form" }
+    var lastForm by remember { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(activeFormId) { if (activeForm != null) lastForm = activeForm }
+    val dockForm = activeForm ?: lastForm
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(brain.shared) {
@@ -217,7 +233,11 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
                     val shown = brain.shown()
                     when {
                         !brain.ready -> Starting(brain)
-                        id == null || shown.isEmpty() -> Welcome(brain)
+                        id == null -> Welcome(brain)
+                        shown.isEmpty() && brain.loadingSession -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                        }
+                        shown.isEmpty() -> Welcome(brain)
                         else -> {
                             val list = rememberLazyListState()
                             LaunchedEffect(shown.size) { list.animateScrollToItem(0) }
@@ -276,24 +296,50 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
                 }
 
                 if (brain.ready) NetworkBar(brain)
-                Composer(
-                    brain = brain,
-                    text = text,
-                    onText = { text = it },
-                    pictures = pictures,
-                    editing = editing,
-                    cancelEdit = { editing = null; text = "" },
-                    running = running,
-                    onPick = { uris -> scope.launch { for (u in uris) brain.importFile(u)?.let { pictures += it } } },
-                    send = {
-                        val e = editing
-                        if (e != null) brain.resend(e, text) else brain.send(text, pictures.toList())
-                        text = ""
-                        pictures.clear()
-                        editing = null
+                AnimatedContent(
+                    targetState = activeFormId,
+                    transitionSpec = {
+                        if (targetState != null) {
+                            (slideInVertically(tween(280)) { it } + fadeIn(tween(200))) togetherWith
+                                fadeOut(tween(160))
+                        } else {
+                            fadeIn(tween(200)) togetherWith
+                                (slideOutVertically(tween(240)) { it } + fadeOut(tween(160)))
+                        }
                     },
-                    stop = { brain.stop() },
-                )
+                    modifier = Modifier.fillMaxWidth().animateContentSize(tween(260)),
+                    contentAlignment = Alignment.BottomCenter,
+                    label = "chatDock",
+                ) { formId ->
+                    val form = if (formId != null) dockForm?.takeIf { (it.str("id") ?: "form") == formId } else null
+                    if (form != null) {
+                        FormPanel(
+                            form = form,
+                            sending = (form.str("id") ?: "form") in brain.sendingForms,
+                            onAnswer = { brain.answer(form, it) },
+                            onCancel = { brain.dismiss(form) },
+                        )
+                    } else if (formId == null) {
+                        Composer(
+                            brain = brain,
+                            text = text,
+                            onText = { text = it },
+                            pictures = pictures,
+                            editing = editing,
+                            cancelEdit = { editing = null; text = "" },
+                            running = running,
+                            onPick = { uris -> scope.launch { for (u in uris) brain.importFile(u)?.let { pictures += it } } },
+                            send = {
+                                val e = editing
+                                if (e != null) brain.resend(e, text) else brain.send(text, pictures.toList())
+                                text = ""
+                                pictures.clear()
+                                editing = null
+                            },
+                            stop = { brain.stop() },
+                        )
+                    }
+                }
             }
         }
     }
@@ -448,8 +494,8 @@ private fun ErrorCard(e: String) {
 }
 
 @Composable
-private fun Thoughts(p: Part.Reasoning, live: Boolean) {
-    var open by remember { mutableStateOf(false) }
+private fun Thoughts(p: Part.Reasoning, live: Boolean, startOpen: Boolean = false) {
+    var open by remember { mutableStateOf(startOpen) }
     if (p.text.isBlank()) return
     Column {
         Row(
@@ -545,6 +591,10 @@ private fun ToolStatus(t: Part.Tool) {
 private fun ToolCard(brain: Brain, t: Part.Tool, onOpen: (String) -> Unit) {
     val v = remember(t.name, t.input.toString(), t.status) { describe(t) }
     var open by remember { mutableStateOf(false) }
+    var viewer by remember { mutableStateOf(false) }
+    val diff = remember(t.input.toString()) { if (v.kind == "file") diffOf(t) else null }
+    val hasDiff = diff != null && diff.isNotEmpty()
+    val filePath = t.input.str("filePath") ?: t.input.str("path")
     val icon = when (v.kind) {
         "shell" -> Icons.Outlined.Terminal
         "screen" -> Icons.Outlined.Smartphone
@@ -556,7 +606,7 @@ private fun ToolCard(brain: Brain, t: Part.Tool, onOpen: (String) -> Unit) {
     val output = t.output.trimEnd().ifEmpty { if (t.status != "completed" && t.status != "error") brain.liveOutput[t.callId].orEmpty().trimEnd() else "" }
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { open = !open }.padding(vertical = 4.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { if (hasDiff) viewer = true else open = !open }.padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(8.dp), modifier = Modifier.size(24.dp)) {
@@ -573,11 +623,12 @@ private fun ToolCard(brain: Brain, t: Part.Tool, onOpen: (String) -> Unit) {
             }
             Spacer(Modifier.weight(0.001f))
             ToolStatus(t)
-            Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.padding(start = 2.dp).size(16.dp),
+            if (hasDiff) Icon(Icons.Outlined.Code, "Abrir en visor", Modifier.padding(start = 2.dp).size(16.dp),
+                tint = MaterialTheme.colorScheme.outline)
+            else Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, Modifier.padding(start = 2.dp).size(16.dp),
                 tint = MaterialTheme.colorScheme.outline)
         }
-        val diff = remember(t.input.toString()) { if (v.kind == "file") diffOf(t) else null }
-        if (diff != null && diff.isNotEmpty()) DiffBlock(diff, open) { open = !open }
+        if (hasDiff && diff != null) DiffBlock(diff) { viewer = true }
         val showTerminal = v.kind == "shell" && (v.command != null || output.isNotEmpty())
         if (showTerminal) Terminal(v.command, output, t.error, t.status != "completed" && t.status != "error", open) { open = !open }
         else if (open && diff == null) {
@@ -601,14 +652,20 @@ private fun ToolCard(brain: Brain, t: Part.Tool, onOpen: (String) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (img in t.images) Attachment(brain, img, if (t.images.size == 1) 180 else 130, onOpen)
         }
-        val made = (t.input.str("filePath") ?: t.input.str("path"))?.takeIf {
+        val made = filePath?.takeIf {
             v.kind == "file" && t.status == "completed" && File(it).isFile
         }
         if (made != null) Box(Modifier.padding(start = 32.dp, top = 6.dp)) { Attachment(brain, made, 150, onOpen) }
     }
+    if (viewer && diff != null) CodeViewerDialog(
+        title = fileName(filePath) ?: "Cambios",
+        diffLines = diff,
+        filePath = filePath,
+        onClose = { viewer = false },
+    )
 }
 
-private class DiffLine(val kind: Char, val text: String)
+internal class DiffLine(val kind: Char, val text: String)
 
 private fun lineDiff(old: List<String>, new: List<String>): List<DiffLine> {
     if (old.size * new.size > 250_000) return old.map { DiffLine('-', it) } + new.map { DiffLine('+', it) }
@@ -652,10 +709,10 @@ private fun diffOf(t: Part.Tool): List<DiffLine>? {
 }
 
 @Composable
-private fun DiffBlock(lines: List<DiffLine>, open: Boolean, toggle: () -> Unit) {
+private fun DiffBlock(lines: List<DiffLine>, onOpen: () -> Unit) {
     val added = lines.count { it.kind == '+' }
     val removed = lines.count { it.kind == '-' }
-    val shown = if (open) lines.take(600) else lines.take(14)
+    val shown = lines.take(14)
     val addBg = Color(0xFF2E7D32).copy(alpha = 0.16f)
     val delBg = Color(0xFFC62828).copy(alpha = 0.16f)
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(12.dp),
@@ -682,9 +739,18 @@ private fun DiffBlock(lines: List<DiffLine>, open: Boolean, toggle: () -> Unit) 
                     )
                 }
             }
-            if (lines.size > 14) Text(if (open) "Mostrar menos" else "Mostrar las ${lines.size} líneas", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = toggle))
+            if (lines.size > 14) Text("… ${lines.size - 14} líneas más", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
+            Row(
+                Modifier.padding(start = 8.dp, end = 8.dp, top = 2.dp).clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onOpen).padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Code, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                Text("Abrir en visor · ${lines.size} líneas", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+            }
         }
     }
 }
@@ -713,31 +779,133 @@ private fun Terminal(command: String?, output: String, error: String?, running: 
     }
 }
 
+private class ActivitySummary(val text: String, val hasActivity: Boolean)
+
+private fun activitySummary(parts: List<Part>, live: Boolean): ActivitySummary {
+    var reasoningMs = 0L
+    var hasReasoning = false
+    var liveReasoning = false
+    var files = 0
+    var commands = 0
+    var others = 0
+    for ((index, p) in parts.withIndex()) {
+        when (p) {
+            is Part.Reasoning -> if (p.text.isNotBlank()) {
+                hasReasoning = true
+                reasoningMs += p.ms
+                if (live && index == parts.lastIndex) liveReasoning = true
+            }
+            is Part.Tool -> when (describe(p).kind) {
+                "file" -> files++
+                "shell" -> commands++
+                else -> others++
+            }
+            is Part.Text -> {
+                val parsed = splitThinking(p.text)
+                if (parsed.thoughts.isNotEmpty() || parsed.open) {
+                    hasReasoning = true
+                    if (live && index == parts.lastIndex && parsed.open) liveReasoning = true
+                }
+            }
+        }
+    }
+    val items = buildList {
+        if (hasReasoning) add(
+            when {
+                liveReasoning -> "Pensando…"
+                reasoningMs > 0 -> "Pensó ${seconds(reasoningMs)} s"
+                else -> "Razonó"
+            }
+        )
+        if (files > 0) add("$files ${if (files == 1) "archivo" else "archivos"}")
+        if (commands > 0) add("$commands ${if (commands == 1) "comando" else "comandos"}")
+        if (others > 0) add("$others ${if (others == 1) "acción" else "acciones"}")
+    }
+    return ActivitySummary(items.joinToString(" · "), hasReasoning || files + commands + others > 0)
+}
+
+@Composable
+private fun ActivityRow(summary: ActivitySummary, live: Boolean, open: Boolean, toggle: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = toggle)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (live) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+        else Icon(Icons.Outlined.Psychology, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline)
+        Text(
+            summary.text.ifEmpty { "Actividad" },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(start = 6.dp),
+        )
+        Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null,
+            Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun AnswerParts(brain: Brain, m: Message, live: Boolean, onOpen: (String) -> Unit, textOnly: Boolean, startThoughtsOpen: Boolean = false) {
+    val items = if (textOnly) m.parts.filter { it is Part.Text && visibleAnswerText(it.text).isNotEmpty() } else m.parts
+    Column(Modifier.fillMaxWidth()) {
+        items.forEachIndexed { i, p ->
+            val prev = items.getOrNull(i - 1)
+            if (i > 0) Spacer(Modifier.height(if (p is Part.Tool && prev is Part.Tool) 2.dp else 10.dp))
+            when (p) {
+                is Part.Reasoning -> if (!textOnly) Thoughts(p, live && p === m.parts.lastOrNull(), startThoughtsOpen)
+                is Part.Text -> {
+                    val parsed = splitThinking(p.text)
+                    if (textOnly) {
+                        if (parsed.answer.isNotEmpty()) SelectionContainer { Markdown(parsed.answer) }
+                    } else {
+                        if (parsed.thoughts.isNotEmpty()) {
+                            val thought = parsed.thoughts.joinToString("\n\n")
+                            val thoughtLive = live && parsed.open && p === m.parts.lastOrNull()
+                            Thoughts(Part.Reasoning(thought, 0), thoughtLive, startThoughtsOpen)
+                        }
+                        if (parsed.answer.isNotEmpty()) SelectionContainer { Markdown(parsed.answer) }
+                    }
+                }
+                is Part.Tool -> if (!textOnly) ToolCard(brain, p, onOpen)
+            }
+        }
+    }
+}
+
 @Composable
 private fun Answer(brain: Brain, m: Message, live: Boolean, last: Boolean, again: () -> Unit, rewind: (() -> Unit)?, onOpen: (String) -> Unit) {
     val clipboard = LocalClipboardManager.current
-    val text = m.parts.filterIsInstance<Part.Text>().joinToString("\n\n") { it.text }.trim()
+    val mode = brain.prefs.activityMode
+    val summary = activitySummary(m.parts, live)
+    var activityOpen by remember(m.id) { mutableStateOf(false) }
+    val text = m.parts.filterIsInstance<Part.Text>().joinToString("\n\n") { visibleAnswerText(it.text) }.trim()
+    val minimal = mode == "answers"
+    val collapsed = mode == "summary" && summary.hasActivity
+    if (minimal && text.isEmpty() && m.error == null) {
+        if (live) Dots()
+        return
+    }
     Column(Modifier.fillMaxWidth()) {
-        m.parts.forEachIndexed { i, p ->
-            val prev = m.parts.getOrNull(i - 1)
-            if (i > 0) Spacer(Modifier.height(if (p is Part.Tool && prev is Part.Tool) 2.dp else 10.dp))
-            when (p) {
-                is Part.Reasoning -> Thoughts(p, live && i == m.parts.lastIndex)
-                is Part.Text -> {
-
-                    val t = p.text.trimStart()
-                    if (t.startsWith("<think>")) {
-                        val end = t.indexOf("</think>")
-                        val thought = if (end < 0) t.removePrefix("<think>") else t.substring(7, end)
-                        Thoughts(Part.Reasoning(thought, 0), live && end < 0)
-                        val rest = if (end < 0) "" else t.substring(end + 8).trim()
-                        if (rest.isNotEmpty()) SelectionContainer { Markdown(rest) }
-                    } else if (p.text.isNotBlank()) SelectionContainer { Markdown(p.text.trim()) }
+        if (collapsed) {
+            ActivityRow(summary, live, activityOpen) { activityOpen = !activityOpen }
+            AnimatedContent(
+                targetState = activityOpen,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                modifier = Modifier.fillMaxWidth().animateContentSize(tween(220)),
+                label = "activityBody",
+            ) { open ->
+                Column(Modifier.padding(top = 2.dp)) {
+                    AnswerParts(brain, m, live, onOpen, textOnly = !open, startThoughtsOpen = true)
                 }
-                is Part.Tool -> ToolCard(brain, p, onOpen)
             }
+        } else if (minimal) {
+            AnswerParts(brain, m, live, onOpen, textOnly = true)
+        } else {
+            AnswerParts(brain, m, live, onOpen, textOnly = false)
+            if (live && m.parts.isEmpty()) Dots()
         }
-        if (live && m.parts.isEmpty()) Dots()
         m.error?.let { Spacer(Modifier.height(8.dp)); ErrorCard(it) }
         Spacer(Modifier.height(4.dp))
         if (!live && (text.isNotEmpty() || last || rewind != null)) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1012,10 +1180,7 @@ private fun Asks(brain: Brain) {
             },
             dismissButton = { TextButton({ brain.reply(ask, "reject") }) { Text("Denegar") } },
         )
-        return
     }
-    val form = brain.forms.firstOrNull() ?: return
-    FormDialog(form, onAnswer = { brain.answer(form, it) }, onCancel = { brain.dismiss(form) })
 }
 
 @Composable

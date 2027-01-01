@@ -29,6 +29,7 @@ import com.androidcode.app.data.SlashCommand
 import com.androidcode.app.data.jsonOf
 import com.androidcode.app.data.objects
 import com.androidcode.app.data.str
+import com.androidcode.app.data.visibleAnswerText
 import com.androidcode.app.engine.Api
 import com.androidcode.app.engine.ApiError
 import com.androidcode.app.engine.ClaudeCode
@@ -131,6 +132,8 @@ class Brain(app: Application) : AndroidViewModel(app) {
     val sessions = mutableStateListOf<Session>()
     var open by mutableStateOf<String?>(null)
         private set
+    var loadingSession by mutableStateOf(false)
+        private set
     var messages by mutableStateOf<List<Message>>(emptyList())
         private set
     val busy = mutableStateMapOf<String, Boolean>()
@@ -138,6 +141,12 @@ class Brain(app: Application) : AndroidViewModel(app) {
     var asks by mutableStateOf<List<Ask>>(emptyList())
         private set
     var forms by mutableStateOf<List<JSONObject>>(emptyList())
+        private set
+    var sendingForms by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var unread by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var pendingSurveys by mutableStateOf<Set<String>>(emptySet())
         private set
 
     var notice by mutableStateOf<String?>(null)
@@ -147,8 +156,17 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     private class Live(val message: String, val reasoning: Boolean, val ordinal: Int, val text: String)
     private val live = mutableStateListOf<Live>()
+    private val alertedForms = HashSet<String>()
+    private val notifiedFinalIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val completionJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private var refetchMessages: Job? = null
     private var refetchSessions: Job? = null
+    private var sessionsLoaded = false
+    private var appVisible = true
+    private var booting = false
+    private var restoreLastChatDone = false
+    private var bootResumeJob: Job? = null
+    private val restartResumeTried = java.util.Collections.synchronizedSet(HashSet<String>())
 
     init {
         infinite.start()
@@ -190,24 +208,32 @@ class Brain(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun boot() {
-        engineError = null
-        engine.externalUrl = prefs.externalUrl.takeIf { it.isNotBlank() }
-        engine.externalPassword = prefs.externalPassword
-        if (!engine.external && !Installer.installed(ctx)) {
-            if (!installEngine(prefs.engineVersion.ifBlank { Installer.DEFAULT_VERSION })) return
-        }
-        engineVersion = if (engine.external) "external" else Installer.version(ctx)
+        booting = true
         try {
-            engine.start()
-        } catch (e: Exception) {
-            engineError = e.message ?: e.toString()
-            return
+            engineError = null
+            engine.externalUrl = prefs.externalUrl.takeIf { it.isNotBlank() }
+            engine.externalPassword = prefs.externalPassword
+            if (!engine.external && !Installer.installed(ctx)) {
+                if (!installEngine(prefs.engineVersion.ifBlank { Installer.DEFAULT_VERSION })) return
+            }
+            engineVersion = if (engine.external) "external" else Installer.version(ctx)
+            try {
+                engine.start()
+            } catch (e: Exception) {
+                engineError = e.message ?: e.toString()
+                return
+            }
+            engineError = ""
+            cleanupOrphanProbes()
+            viewModelScope.launch { listen() }
+            refreshAll()
+            restoreLastChat()
+            if (sessionsLoaded && bootResumeJob?.isActive != true) bootResumeJob = viewModelScope.launch { resumeInterrupted() }
+            if (prefs.netMode != "direct") viewModelScope.launch { applyMode(prefs.netMode) }
+        } finally {
+            booting = false
+            updateService()
         }
-        engineError = ""
-        cleanupOrphanProbes()
-        viewModelScope.launch { listen() }
-        refreshAll()
-        if (prefs.netMode != "direct") viewModelScope.launch { applyMode(prefs.netMode) }
     }
 
     suspend fun installEngine(version: String): Boolean {
@@ -310,6 +336,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
         for (s in list) {
             busy[s.id] = s.busy && s.id !in stopped
         }
+        sessionsLoaded = true
         updateService()
     }
 
@@ -317,6 +344,84 @@ class Brain(app: Application) : AndroidViewModel(app) {
         val raw = api.get("/api/session/$id/message?limit=200").optJSONArray("data").objects()
         val list = withContext(Dispatchers.IO) { raw.mapNotNull { Message.from(it, ::attachment) }.reversed() }
         if (open == id) messages = list
+    }
+
+    private fun needsRestartResume(rawMsgsDesc: List<JSONObject>): Boolean {
+        var sawInterrupted = false
+        for (raw in rawMsgsDesc) {
+            val m = infoOf(raw)
+            when (msgType(m)) {
+                "system", "synthetic", "compaction" -> continue
+                "idle" -> {
+                    if (m.str("outcome") != "interrupted") return false
+                    sawInterrupted = true
+                }
+                "assistant" -> {
+                    if (errorPresent(m.opt("error"))) return false
+                    val completed = m.optJSONObject("time")?.has("completed") == true
+                    return !(completed && assistantHasOutput(raw, m))
+                }
+                "user" -> return true
+                else -> if (sawInterrupted) return false
+            }
+        }
+        return false
+    }
+
+    private suspend fun resumeInterrupted() {
+        if (!sessionsLoaded) return
+        val known = sessions.map { it.id }.toSet()
+        val persisted = prefs.runningSessions
+        if (persisted.any { it !in known }) {
+            update { p -> p.copy(runningSessions = p.runningSessions.filter { it in known }) }
+        }
+        val candidates = linkedSetOf<String>()
+        candidates += persisted.filter { it in known }
+        candidates += busy.filter { (id, on) -> on && id in known }.keys
+        val pending = candidates.filter { it !in stopped && it !in restartResumeTried }
+        if (pending.isEmpty()) return
+        val active = try {
+            api.get("/api/session/active").optJSONObject("data")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return
+        for (sid in pending) {
+            if (sid in stopped || !restartResumeTried.add(sid)) continue
+            if (active.has(sid)) {
+                busy[sid] = true
+                markRunning(sid)
+                updateService()
+                continue
+            }
+            val hasAsk = asks.any { it.session == sid }
+            val hasForm = if (hasAsk) false else try {
+                api.get("/api/session/$sid/form").optJSONArray("data").objects().isNotEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (hasAsk || hasForm) {
+                busy[sid] = false
+                clearRunning(sid)
+                updateService()
+                continue
+            }
+            val raw = fetchSessionMessages(sid, 100)
+            if (raw == null) {
+                restartResumeTried.remove(sid)
+                continue
+            }
+            if (!needsRestartResume(raw)) {
+                busy[sid] = false
+                clearRunning(sid)
+                updateService()
+                continue
+            }
+            resumeSession(sid, RESTART_RESUME_TEXT, limitMode = false)
+        }
     }
 
     private fun attachment(message: String, index: Int, f: JSONObject): String? {
@@ -334,12 +439,161 @@ class Brain(app: Application) : AndroidViewModel(app) {
         return out.absolutePath.takeIf { out.exists() }
     }
 
-    private suspend fun loadAsks() {
+    private suspend fun loadAsks(alertNew: Boolean = false) {
         asks = api.get("/api/permission/request").optJSONArray("data").objects().map { Ask.from(it) }
         val id = open
-        forms = if (id == null) emptyList() else runCatching {
+        val openForms = if (id == null) emptyList() else runCatching {
             api.get("/api/session/$id/form").optJSONArray("data").objects()
         }.getOrDefault(emptyList())
+        if (open == id) forms = openForms
+        val all = LinkedHashMap<String, JSONObject>()
+        fun addForm(f: JSONObject) {
+            val key = formKey(f) ?: return
+            all[key] = f
+        }
+        val fetched = fetchAllForms()
+        if (fetched != null) {
+            val (list, failedDirs) = fetched
+            list.forEach(::addForm)
+            val fetchedSessions = list.mapNotNull { f ->
+                f.str("sessionID")?.takeIf { it.isNotBlank() && it != "global" }
+            }.toSet()
+            val kept = pendingSurveys.filter { sid ->
+                sessions.firstOrNull { it.id == sid }?.directory?.let { it in failedDirs } == true
+            }
+            pendingSurveys = fetchedSessions + kept
+        } else if (id != null) {
+            pendingSurveys = if (openForms.isNotEmpty()) pendingSurveys + id else pendingSurveys - id
+        }
+        openForms.forEach(::addForm)
+        if (id != null && openForms.isNotEmpty()) pendingSurveys = pendingSurveys + id
+        for (f in all.values) {
+            if (alertNew) handleNewForm(f, f.str("sessionID"))
+            else formKey(f)?.let { alertedForms.add(it) }
+        }
+    }
+
+    private fun formKey(f: JSONObject): String? {
+        val sid = f.str("sessionID").orEmpty()
+        val id = f.str("id")
+        if (!id.isNullOrBlank()) return id
+        val title = f.str("title")
+        if (!title.isNullOrBlank()) return "$sid|$title"
+        return "$sid|" + f.toString().hashCode()
+    }
+
+    private fun handleNewForm(f: JSONObject, fallbackSid: String? = null) {
+        val key = formKey(f) ?: return
+        if (!alertedForms.add(key)) return
+        val sid = f.str("sessionID")?.takeIf { it.isNotBlank() && it != "global" }
+            ?: fallbackSid?.takeIf { it.isNotBlank() && it != "global" }
+            ?: return
+        pendingSurveys = pendingSurveys + sid
+        if (!appVisible && Alerts.canNotify(ctx)) {
+            val chat = session(sid)?.title?.takeIf { it.isNotBlank() } ?: "Chat"
+            val formTitle = f.str("title")?.takeIf { it.isNotBlank() } ?: "Te espera una encuesta"
+            Alerts.notify(ctx, sid, "Nueva encuesta", "$chat: $formTitle")
+        } else {
+            Alerts.playChime(ctx)
+        }
+    }
+
+    private suspend fun fetchAllForms(): Pair<List<JSONObject>, Set<String>>? {
+        val dirs = (sessions.mapNotNull { it.directory } + folder().absolutePath)
+            .filter { it.isNotBlank() }.distinct().take(30)
+        if (dirs.isEmpty()) return null
+        val out = ArrayList<JSONObject>()
+        val failed = HashSet<String>()
+        var ok = false
+        for (dir in dirs) {
+            val list = try {
+                api.get("/api/form?location[directory]=" + Api.enc(dir), dir).optJSONArray("data")?.objects()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (list == null) {
+                failed += dir
+                continue
+            }
+            ok = true
+            out += list
+        }
+        return if (ok) out to failed else null
+    }
+
+    private fun viewingSession(sid: String) = appVisible && sid == open && screens.isEmpty()
+
+    fun markRead(id: String?) {
+        if (id == null) return
+        if (id in unread) unread = unread - id
+        Alerts.cancel(ctx, id)
+    }
+
+    private fun rawAssistantParts(raw: JSONObject, info: JSONObject): List<JSONObject> =
+        raw.optJSONArray("parts")?.objects()
+            ?: raw.optJSONArray("content")?.objects()
+            ?: info.optJSONArray("parts")?.objects()
+            ?: info.optJSONArray("content")?.objects()
+            ?: emptyList()
+
+    private fun rawAssistantAnswer(raw: JSONObject, info: JSONObject): String {
+        val fromParts = rawAssistantParts(raw, info)
+            .filter { it.str("type") == "text" }
+            .mapNotNull { it.str("text") }
+            .joinToString("\n\n") { visibleAnswerText(it) }
+            .trim()
+        if (fromParts.isNotEmpty()) return fromParts
+        val fallback = info.str("text") ?: raw.str("text") ?: return ""
+        return visibleAnswerText(fallback)
+    }
+
+    private fun scheduleFinalAlert(sid: String) {
+        completionJobs.remove(sid)?.cancel()
+        completionJobs[sid] = viewModelScope.launch {
+            var found: Pair<String, String>? = null
+            var attempt = 0
+            while (found == null && attempt < 6) {
+                val rawList = fetchSessionMessages(sid, 20)
+                if (rawList != null) {
+                    scan@ for (raw in rawList) {
+                        val info = infoOf(raw)
+                        when (msgType(info)) {
+                            "user" -> break@scan
+                            "assistant" -> {
+                                val mid = info.str("id") ?: raw.str("id") ?: continue@scan
+                                if (mid in notifiedFinalIds) continue@scan
+                                if (errorPresent(info.opt("error"))) continue@scan
+                                val answer = rawAssistantAnswer(raw, info)
+                                if (answer.isNotBlank()) {
+                                    found = mid to answer
+                                    break@scan
+                                }
+                            }
+                        }
+                    }
+                }
+                if (found == null) {
+                    delay(if (attempt == 0) 350L else 700L)
+                    attempt++
+                }
+            }
+            val (mid, answer) = found ?: return@launch
+            if (session(sid) == null) return@launch
+            if (!notifiedFinalIds.add(mid)) return@launch
+            if (viewingSession(sid)) return@launch
+            unread = unread + sid
+            val chat = session(sid)?.title?.takeIf { it.isNotBlank() } ?: "Chat"
+            val snippet = answer.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+                .joinToString(" ").take(180)
+            val body = if (snippet.isEmpty()) chat else "$chat: $snippet"
+            if (!appVisible && Alerts.canNotify(ctx)) {
+                Alerts.notify(ctx, sid, "Respuesta lista", body)
+            } else {
+                Alerts.playChime(ctx)
+            }
+        }
     }
 
     private fun soonMessages(settled: Boolean = false) {
@@ -372,6 +626,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
             delay(1000)
             if (!engine.running) {
                 engineError = "opencode se detuvo" + "\n" + engine.log.readText().takeLast(1200)
+                updateService()
                 return
             }
             guard { loadSessions() }
@@ -382,7 +637,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     private fun onEvent(e: JSONObject) {
         val type = e.str("type") ?: return
         val data = e.optJSONObject("data") ?: e.optJSONObject("properties") ?: JSONObject()
-        val sid = data.str("sessionID")
+        val sid = data.str("sessionID") ?: data.optJSONObject("form")?.str("sessionID")
         if (sid != null) chatTests[sid]?.let { wait ->
             val err = data.optJSONObject("error")
             when {
@@ -426,13 +681,18 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 return
             }
             type == "session.execution.started" && sid != null -> {
+                completionJobs.remove(sid)?.cancel()
                 if (sid !in stopped) {
                     busy[sid] = true
+                    markRunning(sid)
                     updateService()
                 } else return
             }
             type.startsWith("session.execution.") && sid != null -> {
+                if (type == "session.execution.succeeded") scheduleFinalAlert(sid)
+                else completionJobs.remove(sid)?.cancel()
                 busy[sid] = false
+                if (sid !in recovering && recoveryJobs[sid]?.isActive != true) clearRunning(sid)
                 updateService()
                 soonSessions()
                 if (sid == open) { soonMessages(settled = true); return }
@@ -448,8 +708,16 @@ class Brain(app: Application) : AndroidViewModel(app) {
             (type == "session.tool.success" || type == "session.tool.failed") && sid != null -> {
                 data.str("id")?.let { call -> shellPolls.remove(call)?.cancel() }
             }
-            type.startsWith("permission.") || type.startsWith("form.") || type.startsWith("session.form") -> {
+            type.startsWith("permission.") -> {
                 viewModelScope.launch { guard { loadAsks() } }
+            }
+            type == "form.created" || type == "session.form.create" || type == "session.form.created" -> {
+                val form = data.optJSONObject("form") ?: data
+                if (!form.str("id").isNullOrBlank()) handleNewForm(form, sid)
+                viewModelScope.launch { guard { loadAsks(alertNew = true) } }
+            }
+            type.startsWith("form.") || type.startsWith("session.form") -> {
+                viewModelScope.launch { guard { loadAsks(alertNew = true) } }
             }
             type.startsWith("integration.") || type.startsWith("credential.") || type.startsWith("config.") ||
                 type.startsWith("provider.") || type.startsWith("model.") || type.startsWith("catalog.") -> {
@@ -465,8 +733,17 @@ class Brain(app: Application) : AndroidViewModel(app) {
         if (sid != null && sid == open && type.startsWith("session.")) soonMessages()
     }
 
+    fun setAppVisible(visible: Boolean) {
+        if (appVisible == visible) return
+        appVisible = visible
+        if (visible && screens.isEmpty()) markRead(open)
+        updateService()
+    }
+
     private fun updateService() {
-        if (busy.values.any { it }) EngineService.start(ctx) else EngineService.stop(ctx)
+        val working = busy.values.any { it } || recovering.isNotEmpty()
+        val alive = engine.running || booting
+        EngineService.setState(ctx, working, !appVisible && alive)
     }
 
     fun shown(): List<Message> {
@@ -566,15 +843,56 @@ class Brain(app: Application) : AndroidViewModel(app) {
     var fresh by mutableStateOf(0)
         private set
 
+    private fun rememberLastChat(id: String?) {
+        if (prefs.lastSession == id) return
+        update { it.copy(lastSession = id) }
+    }
+
+    private fun markRunning(id: String) {
+        if (id in probes || id in stopped) return
+        if (id in prefs.runningSessions) return
+        update { if (id in it.runningSessions) it else it.copy(runningSessions = it.runningSessions + id) }
+    }
+
+    private fun clearRunning(id: String) {
+        if (id !in prefs.runningSessions) return
+        update { if (id in it.runningSessions) it.copy(runningSessions = it.runningSessions - id) else it }
+    }
+
+    private fun restoreLastChat() {
+        if (restoreLastChatDone) return
+        if (open != null) {
+            restoreLastChatDone = true
+            return
+        }
+        if (!sessionsLoaded) return
+        restoreLastChatDone = true
+        val id = prefs.lastSession ?: return
+        if (sessions.none { it.id == id }) {
+            update { if (it.lastSession == id) it.copy(lastSession = null) else it }
+            return
+        }
+        openSession(id)
+    }
+
     fun openSession(id: String?) {
         if (id == null) fresh++
+        if (id != null) markRead(id)
         open = id
+        rememberLastChat(id)
         agentChoice = null
         messages = emptyList()
         queued = emptyList()
         live.clear()
+        loadingSession = id != null
         viewModelScope.launch {
-            if (id != null) guard { loadMessages(id); loadAsks(); loadQueued(id) }
+            if (id != null) {
+                try {
+                    guard { loadMessages(id); loadAsks(); loadQueued(id) }
+                } finally {
+                    if (open == id) loadingSession = false
+                }
+            }
             guard { loadCommands() }
             guard { loadAgents() }
         }
@@ -587,6 +905,10 @@ class Brain(app: Application) : AndroidViewModel(app) {
     fun delete(s: Session) = viewModelScope.launch {
         guard {
             api.delete("/api/session/${s.id}")
+            clearRunning(s.id)
+            unread = unread - s.id
+            pendingSurveys = pendingSurveys - s.id
+            Alerts.cancel(ctx, s.id)
             if (open == s.id) openSession(null)
             loadSessions()
         }
@@ -626,6 +948,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
                     id = api.post("/api/session", jsonOf("model" to ref(m), "agent" to agentFor(m),
                         "location" to jsonOf("directory" to dir.absolutePath))).getJSONObject("data").getString("id")
                     open = id
+                    rememberLastChat(id)
                     live.clear()
                     messages = listOf(local)
                 } else {
@@ -713,6 +1036,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
         val delivery = if (busy[id] != true) null else if (forceNow) "steer" else "queue"
         stopped.remove(id)
         busy[id] = true
+        markRunning(id)
         updateService()
         try {
             api.post("/api/session/$id/prompt", jsonOf("text" to body, "files" to files.takeIf { it.length() > 0 },
@@ -721,6 +1045,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
             throw e
         } catch (e: Exception) {
             busy[id] = false
+            clearRunning(id)
             updateService()
             throw e
         }
@@ -729,6 +1054,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     private suspend fun command(id: String, name: String, text: String) {
         stopped.remove(id)
         busy[id] = true
+        markRunning(id)
         updateService()
         try {
             api.post("/api/session/$id/command", jsonOf("name" to name, "text" to text))
@@ -736,6 +1062,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
             throw e
         } catch (e: Exception) {
             busy[id] = false
+            clearRunning(id)
             updateService()
             throw e
         }
@@ -745,6 +1072,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
         val id = open ?: return
         clearRecovery(id)
         stopped += id
+        clearRunning(id)
         busy[id] = false
         live.clear()
         updateService()
@@ -807,17 +1135,47 @@ class Brain(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun answer(form: JSONObject, answer: JSONObject) = viewModelScope.launch {
-        guard {
-            api.post("/api/session/${form.str("sessionID")}/form/${form.str("id")}/reply", jsonOf("answer" to answer))
-            loadAsks()
+    fun answer(form: JSONObject, answer: JSONObject) {
+        val id = form.str("id") ?: return
+        if (id in sendingForms) return
+        sendingForms = sendingForms + id
+        viewModelScope.launch {
+            try {
+                api.post("/api/session/${form.str("sessionID")}/form/$id/reply", jsonOf("answer" to answer))
+                val sid = form.str("sessionID")
+                forms = forms.filterNot { it.str("id") == id }
+                if (sid != null && forms.none { it.str("sessionID") == sid }) pendingSurveys = pendingSurveys - sid
+                if (sid != null) Alerts.cancel(ctx, sid)
+                loadAsks()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice = e.message ?: e.toString()
+            } finally {
+                sendingForms = sendingForms - id
+            }
         }
     }
 
-    fun dismiss(form: JSONObject) = viewModelScope.launch {
-        guard {
-            api.delete("/api/session/${form.str("sessionID")}/form/${form.str("id")}")
-            loadAsks()
+    fun dismiss(form: JSONObject) {
+        val id = form.str("id") ?: return
+        if (id in sendingForms) return
+        sendingForms = sendingForms + id
+        viewModelScope.launch {
+            try {
+                api.delete("/api/session/${form.str("sessionID")}/form/$id")
+                val sid = form.str("sessionID")
+                forms = forms.filterNot { it.str("id") == id }
+                if (sid != null && forms.none { it.str("sessionID") == sid }) pendingSurveys = pendingSurveys - sid
+                if (sid != null) Alerts.cancel(ctx, sid)
+                loadAsks()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice = e.message ?: e.toString()
+            } finally {
+                sendingForms = sendingForms - id
+            }
         }
     }
 
@@ -1416,12 +1774,14 @@ class Brain(app: Application) : AndroidViewModel(app) {
             blockedUntil[sid] = now + 600_000
             stopped += sid
             busy[sid] = false
+            clearRunning(sid)
             updateService()
             runCatching { viewModelScope.launch(Dispatchers.IO) { runCatching { api.interrupt(sid) } } }
             notice = "El límite gratuito sigue volviendo. Rotación automática en pausa para este chat; envía un mensaje nuevo para intentarlo de nuevo."
             return
         }
         val modelRef = session(sid)?.model
+        markRunning(sid)
         val job = viewModelScope.launch {
             try {
                 val ok = infinite.rotateUntil(prefs.attempts, testFirst = false) { testChat(sid) }
@@ -1430,6 +1790,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
                     blockedUntil[sid] = System.currentTimeMillis() + 600_000
                     stopped += sid
                     busy[sid] = false
+                    clearRunning(sid)
                     updateService()
                     runCatching { api.interrupt(sid) }
                     notice = infinite.status + "\nRotación automática en pausa para este chat; envía un mensaje nuevo para intentarlo de nuevo."
@@ -1876,31 +2237,34 @@ class Brain(app: Application) : AndroidViewModel(app) {
         return CompactOutcome.Skipped
     }
 
-    private suspend fun resumeSession(sid: String): com.androidcode.app.net.ProbeResult? {
-        if (sid in stopped || !prefs.autoRotate) return com.androidcode.app.net.ProbeResult(false, false, "Detenido")
-        val cleaned = cleanTrailingRetries(sid)
-        if (sid in stopped || !prefs.autoRotate) return com.androidcode.app.net.ProbeResult(false, false, "Detenido")
-        val retryCompact = compactRetry.contains(sid)
-        if ((cleaned.burnedAfterResume || retryCompact) && prefs.autoCompact) {
-            when (maybeCompactBeforeResume(sid)) {
-                CompactOutcome.FailedLimit -> {
-                    infinite.burnCurrent()
-                    return com.androidcode.app.net.ProbeResult(false, true)
-                }
-                CompactOutcome.Succeeded, CompactOutcome.Skipped, CompactOutcome.FailedOther -> compactRetry.remove(sid)
-            }
+    private suspend fun resumeSession(sid: String, text: String = AUTO_RESUME_TEXT, limitMode: Boolean = true): com.androidcode.app.net.ProbeResult? {
+        if (sid in stopped || (limitMode && !prefs.autoRotate)) return com.androidcode.app.net.ProbeResult(false, false, "Detenido")
+        if (limitMode) {
+            val cleaned = cleanTrailingRetries(sid)
             if (sid in stopped || !prefs.autoRotate) return com.androidcode.app.net.ProbeResult(false, false, "Detenido")
+            val retryCompact = compactRetry.contains(sid)
+            if ((cleaned.burnedAfterResume || retryCompact) && prefs.autoCompact) {
+                when (maybeCompactBeforeResume(sid)) {
+                    CompactOutcome.FailedLimit -> {
+                        infinite.burnCurrent()
+                        return com.androidcode.app.net.ProbeResult(false, true)
+                    }
+                    CompactOutcome.Succeeded, CompactOutcome.Skipped, CompactOutcome.FailedOther -> compactRetry.remove(sid)
+                }
+                if (sid in stopped || !prefs.autoRotate) return com.androidcode.app.net.ProbeResult(false, false, "Detenido")
+            }
         }
         busy[sid] = true
+        markRunning(sid)
         updateService()
         val sent = try {
-            api.post("/api/session/$sid/synthetic", jsonOf("text" to AUTO_RESUME_TEXT, "metadata" to jsonOf("autoResume" to true)))
+            api.post("/api/session/$sid/synthetic", jsonOf("text" to text, "metadata" to jsonOf("autoResume" to true)))
             true
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             try {
-                api.post("/api/session/$sid/prompt", jsonOf("text" to AUTO_RESUME_TEXT))
+                api.post("/api/session/$sid/prompt", jsonOf("text" to text))
                 true
             } catch (e: CancellationException) {
                 throw e
@@ -1910,8 +2274,9 @@ class Brain(app: Application) : AndroidViewModel(app) {
         }
         if (!sent) {
             busy[sid] = false
+            clearRunning(sid)
             updateService()
-            notice = "No se pudo reanudar el chat tras cambiar la IP"
+            notice = if (limitMode) "No se pudo reanudar el chat tras cambiar la IP" else "No se pudo reanudar el chat"
             return com.androidcode.app.net.ProbeResult(false, false, notice)
         }
         return null
@@ -2361,6 +2726,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     companion object {
         const val LIMIT_ERROR = "provider.free-limit"
         const val AUTO_RESUME_TEXT = "The free usage limit was hit. The IP has been changed and the limit is gone. Continue the previous request from where it stopped, without repeating completed work."
+        const val RESTART_RESUME_TEXT = "The app was closed and reopened while you were working. Continue the previous request from where it stopped, without repeating completed work."
         const val GOAL_RESUME_PREFIX = "continue working toward the active goal."
         const val COMPACT_COOLDOWN_MS = 5 * 60_000L
         const val COMPACT_WAIT_MS = 90_000L

@@ -290,7 +290,7 @@ private fun ChatRow(
                     if (snippet != null) Text(snippet, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (brain.busy[chat.id] == true) Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape, modifier = Modifier.size(8.dp)) {}
+                if (chat.id in brain.unread || chat.id in brain.pendingSurveys) Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape, modifier = Modifier.size(8.dp)) {}
                 Box {
                     IconButton({ menu = true }, Modifier.size(34.dp)) {
                         Icon(Icons.Outlined.MoreVert, "Más", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

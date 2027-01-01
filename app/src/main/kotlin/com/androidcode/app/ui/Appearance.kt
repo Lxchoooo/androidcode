@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
@@ -82,6 +81,8 @@ private fun Toggle(title: String, sub: String?, value: Boolean, enabled: Boolean
 fun LookSettings(brain: Brain) {
     val p = brain.prefs
     var customColor by remember { mutableStateOf(false) }
+    ActivityModeSettings(brain)
+    Text("Tema", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
         val modes = listOf("system" to "Sistema", "light" to "Claro", "dark" to "Oscuro")
         modes.forEachIndexed { i, (v, label) ->
@@ -151,6 +152,34 @@ fun LookSettings(brain: Brain) {
             customColor = false
         }
     }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun ActivityModeSettings(brain: Brain) {
+    val p = brain.prefs
+    val modes = listOf(
+        Triple("full", "Completo", "Muestra el razonamiento, los archivos editados y los comandos tal como ocurren."),
+        Triple("summary", "Resumen", "Una sola línea con lo que hizo; tócala para expandir el razonamiento, los archivos y los comandos."),
+        Triple("answers", "Solo respuestas", "Oculta por completo el razonamiento, los archivos editados y los comandos."),
+    )
+    Text("Actividad del chat", style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
+    Text("Cuánto detalle se ve del razonamiento, los archivos editados y los comandos que corre el modelo.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 24.dp))
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((value, label, _) in modes) FilterChip(
+            selected = p.activityMode == value,
+            onClick = { brain.update { it.copy(activityMode = value) } },
+            label = { Text(label) },
+        )
+    }
+    val current = modes.firstOrNull { it.first == p.activityMode } ?: modes[1]
+    Text(current.third, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp))
+    Spacer(Modifier.height(8.dp))
 }
 
 @Composable

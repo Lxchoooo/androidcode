@@ -1,5 +1,8 @@
 package com.androidcode.app.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -61,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,7 +113,7 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             Group("Chat", listOf(
                 Entry("providers", "Modelos y proveedores", "OpenCode Zen, Go, claves de API, inicio de sesión", Icons.Outlined.Hub),
-                Entry("settings:look", "Apariencia", if (p.dynamic) "Material You del fondo de pantalla" else "Color y estilo personalizados", Icons.Outlined.Palette),
+                Entry("settings:look", "Apariencia", if (p.dynamic) "Material You, texto y actividad del chat" else "Color, texto y actividad del chat", Icons.Outlined.Palette),
                 Entry("settings:background", "Fondo del chat", when { p.wallpaper -> "Imagen, desenfoque ${p.wallBlur.toInt()}"; p.wallPreset > 0 -> "Degradado ${wallpaperPresets.getOrNull(p.wallPreset - 1)?.name ?: ""}"; else -> "Ninguno" }, Icons.Outlined.Description),
                 Entry("settings:voice", "Dictado por voz", brain.voiceSummary(), Icons.Outlined.Mic),
                 Entry("settings:files", "Carpeta de trabajo", brain.folderLabel(brain.folder().absolutePath), Icons.Outlined.Folder),
@@ -220,6 +224,13 @@ private fun RulesPage(brain: Brain) {
 private fun DataPage(brain: Brain) {
     var wipe by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val power = remember { context.getSystemService(PowerManager::class.java) }
+    fun batteryExempt(): Boolean = runCatching { power?.isIgnoringBatteryOptimizations(context.packageName) == true }.getOrDefault(false)
+    var exempt by remember { mutableStateOf(batteryExempt()) }
+    val batterySettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        exempt = batteryExempt()
+    }
     val saveDiagnostics = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) scope.launch {
             runCatching { brain.exportDiagnostics(uri) }
@@ -230,6 +241,16 @@ private fun DataPage(brain: Brain) {
     Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedButton({ brain.screens.add("config") }, Modifier.fillMaxWidth()) { Text("Editar opencode.json") }
         OutlinedButton({ brain.restart() }, Modifier.fillMaxWidth()) { Text("Reiniciar opencode") }
+        if (!exempt) {
+            OutlinedButton({
+                val direct = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${context.packageName}"))
+                val fallback = Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                runCatching { batterySettings.launch(direct) }.onFailure { runCatching { batterySettings.launch(fallback) } }
+            }, Modifier.fillMaxWidth()) { Text("Permitir en segundo plano") }
+            Text("Quita la optimización de batería para que Android no corte los chats cuando apagas la pantalla.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         OutlinedButton({ saveDiagnostics.launch("diagnostico-androidcode.txt") }, Modifier.fillMaxWidth()) { Text("Exportar diagnóstico") }
         Text("Incluye estado de la app, la red y las últimas líneas del motor, con claves y contraseñas ocultas.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
